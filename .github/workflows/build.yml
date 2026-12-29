@@ -1,14 +1,15 @@
-name: Build & Test kstuff-dlc
+name: Build & Release kstuff-dlc
 
 on:
   push:
     branches: [ main ]
+    tags: [ 'v*' ]
   pull_request:
     branches: [ main ]
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   host-tests:
@@ -46,14 +47,31 @@ jobs:
           test -f "$RUNNER_TEMP/ps5-payload-sdk/toolchain/prospero.mk"
           echo "PS5_PAYLOAD_SDK=$RUNNER_TEMP/ps5-payload-sdk" >> "$GITHUB_ENV"
 
-      - name: Build Layer 2 DLC Daemon
+      - name: Build unified kstuff-dlc.elf
         run: |
-          make -C layer2_dlc_daemon PS5_PAYLOAD_SDK="$PS5_PAYLOAD_SDK"
+          test -s launcher/prebuilt/kstuff.elf
+          make PS5_PAYLOAD_SDK="$PS5_PAYLOAD_SDK"
           test -s layer2_dlc_daemon/build/dlc_daemon.elf
+          test -s launcher/build/kstuff-dlc.elf
           readelf -h layer2_dlc_daemon/build/dlc_daemon.elf | grep -q 'ELF64'
+          readelf -h launcher/build/kstuff-dlc.elf | grep -q 'ELF64'
+          mkdir -p dist
+          cp launcher/build/kstuff-dlc.elf dist/kstuff-dlc.elf
+          cp layer2_dlc_daemon/build/dlc_daemon.elf dist/dlc_daemon.elf
+          (cd dist && sha256sum kstuff-dlc.elf dlc_daemon.elf > SHA256SUMS.txt)
 
-      - name: Upload dlc_daemon.elf artifact
+      - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: dlc_daemon-elf
-          path: layer2_dlc_daemon/build/dlc_daemon.elf
+          name: kstuff-dlc-release-files
+          path: dist/*
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/kstuff-dlc.elf
+            dist/dlc_daemon.elf
+            dist/SHA256SUMS.txt
+          generate_release_notes: true
