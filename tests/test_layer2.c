@@ -11,11 +11,14 @@
 
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
 typedef struct {
     int mount_calls;
+    int unmount_calls;
+    char unmounted_order[OVERLAY_MAX_MOUNTS][DLC_PATH_MAX];
     char last_src[DLC_PATH_MAX];
     char last_dst[DLC_PATH_MAX];
     char ini_path[DLC_PATH_MAX];
@@ -28,6 +31,14 @@ static int mock_mount_nullfs(const char *src, const char *dst, bool ro, void *vc
     c->mount_calls++;
     snprintf(c->last_src, sizeof(c->last_src), "%s", src);
     snprintf(c->last_dst, sizeof(c->last_dst), "%s", dst);
+    return 0;
+}
+
+static int mock_unmount_nullfs(const char *dst, void *vctx) {
+    mock_ops_ctx_t *c = (mock_ops_ctx_t *)vctx;
+    assert(c->unmount_calls < OVERLAY_MAX_MOUNTS);
+    snprintf(c->unmounted_order[c->unmount_calls], DLC_PATH_MAX, "%s", dst);
+    c->unmount_calls++;
     return 0;
 }
 
@@ -69,7 +80,7 @@ static void test_param_json_parser(void) {
     assert(strcmp(cid, "UP0001-PPSA01234_00-BASEGAME00000001") == 0);
 }
 
-static void test_overlay_routing_sandbox_and_apply(void) {
+static void test_overlay_routing_sandbox_and_unmount(void) {
     dlc_manifest_t ps4;
     memset(&ps4, 0, sizeof(ps4));
     snprintf(ps4.title_id, sizeof(ps4.title_id), "CUSA01234");
@@ -110,7 +121,6 @@ static void test_overlay_routing_sandbox_and_apply(void) {
     assert(ps5_plan.mount_count == 3);
     assert(strcmp(ps5_plan.mounts[0].dst_path, "/mnt/sandbox/PPSA01234_000/app0/fakelib") == 0);
     assert(strcmp(ps5_plan.mounts[1].dst_path, "/mnt/sandbox/PPSA01234_000/app0/sce_module") == 0);
-    /* Verify sequential addcont0 even though entry[0] was native */
     assert(strcmp(ps5_plan.mounts[2].dst_path, "/mnt/sandbox/PPSA01234_000/app0/addcont0") == 0);
 
     nullfs_mount_spec_t spec;
@@ -122,6 +132,7 @@ static void test_overlay_routing_sandbox_and_apply(void) {
     memset(&ctx, 0, sizeof(ctx));
     dlc_apply_ops_t ops = {
         .mount_nullfs = mock_mount_nullfs,
+        .unmount_nullfs = mock_unmount_nullfs,
         .write_file_atomic = mock_write_atomic,
         .ctx = &ctx,
     };
@@ -130,9 +141,20 @@ static void test_overlay_routing_sandbox_and_apply(void) {
     assert(strcmp(ctx.ini_path, "/mnt/sandbox/PPSA01234_000/app0/dlc_emu.ini") == 0);
     assert(strstr(ctx.ini_data, "[UP0001-PPSA01234_00-DLC0000000000001]") != NULL);
     assert(strstr(ctx.ini_data, "FPKG000000000001") == NULL);
+
+    /* Verify reverse-order unmount on sandbox close */
+    char mounted[OVERLAY_MAX_MOUNTS][DLC_PATH_MAX];
+    for (size_t i = 0; i < ps5_plan.mount_count; i++) {
+        snprintf(mounted[i], DLC_PATH_MAX, "%s", ps5_plan.mounts[i].dst_path);
+    }
+    assert(dlc_unmount_overlay_paths_with_ops(mounted, ps5_plan.mount_count, &ops) == 0);
+    assert(ctx.unmount_calls == 3);
+    assert(strcmp(ctx.unmounted_order[0], "/mnt/sandbox/PPSA01234_000/app0/addcont0") == 0);
+    assert(strcmp(ctx.unmounted_order[1], "/mnt/sandbox/PPSA01234_000/app0/sce_module") == 0);
+    assert(strcmp(ctx.unmounted_order[2], "/mnt/sandbox/PPSA01234_000/app0/fakelib") == 0);
 }
 
-static void test_ini_preset_loader(void) {
+static void test_ini_preset_loader_and_preservation(void) {
     const char *preset_path = "/tmp/test_preset_dlc_emu.ini";
     unlink(preset_path);
     FILE *fp = fopen(preset_path, "wb");
@@ -155,6 +177,13 @@ static void test_ini_preset_loader(void) {
     assert(m.entries[0].is_consumable == true);
     assert(strcmp(m.entries[0].entitlement_id, "CUSTOMCONS000001") == 0);
     assert(m.entries[1].is_consumable == false);
+
+    /* Scanning an eboot buffer containing the same ID must NOT overwrite PSCONS/custom label */
+    const char *eboot_blob = "UP0001-PPSA01234_00-CONSUMABLE000001";
+    int scan_added = dlc_scan_buffer_for_ids((const uint8_t *)eboot_blob, strlen(eboot_blob), "PPSA01234", &m);
+    assert(scan_added == 0);
+    assert(m.entries[0].is_consumable == true);
+    assert(strcmp(m.entries[0].entitlement_id, "CUSTOMCONS000001") == 0);
     unlink(preset_path);
 }
 
@@ -199,8 +228,8 @@ static void test_debug_logger_file_and_rotation(void) {
 int main(void) {
     test_content_id_validation_and_scan();
     test_param_json_parser();
-    test_overlay_routing_sandbox_and_apply();
-    test_ini_preset_loader();
+    test_overlay_routing_sandbox_and_unmount();
+    test_ini_preset_loader_and_preservation();
     test_debug_logger_file_and_rotation();
     printf("test_layer2: all C unit tests passed\n");
     return 0;

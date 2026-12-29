@@ -1,4 +1,4 @@
-// layer2_dlc_daemon/include/shellcore_hook.h — nullfs mount iovec & sandbox apply API
+// layer2_dlc_daemon/include/shellcore_hook.h — nullfs mount/unmount & sandbox apply API
 #pragma once
 
 #include "overlay_plan.h"
@@ -15,6 +15,7 @@ typedef struct {
 
 typedef struct {
     int (*mount_nullfs)(const char *src_path, const char *dst_path, bool read_only, void *ctx);
+    int (*unmount_nullfs)(const char *dst_path, void *ctx);
     int (*write_file_atomic)(const char *dst_path, const void *data, size_t size, void *ctx);
     void *ctx;
 } dlc_apply_ops_t;
@@ -28,3 +29,10 @@ int dlc_apply_overlay_plan_with_ops(const dlc_manifest_t *manifest,
                                     const dlc_apply_ops_t *ops);
 
 int dlc_apply_overlay_plan(const dlc_manifest_t *manifest, const overlay_plan_t *plan);
+
+/* Unmount previously applied overlay paths in reverse order (ignores already-unmounted paths). */
+int dlc_unmount_overlay_paths_with_ops(const char (*paths)[DLC_PATH_MAX],
+                                       size_t count,
+                                       const dlc_apply_ops_t *ops);
+
+int dlc_unmount_overlay_paths(const char (*paths)[DLC_PATH_MAX], size_t count);

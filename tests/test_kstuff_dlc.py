@@ -63,12 +63,18 @@ class TestKstuffDlc(unittest.TestCase):
             self.assertTrue(os.path.isfile(full), f"Missing {rel}")
 
     def test_14xx_firmware_coverage_complete(self):
-        offsets_c = open(os.path.join(REPO_ROOT, "layer1_kstuff/src/core/offsets.c"), encoding="utf-8").read()
-        core_main = open(os.path.join(REPO_ROOT, "layer1_kstuff/src/core/core_main.c"), encoding="utf-8").read()
-        keytab_h = open(os.path.join(REPO_ROOT, "layer1_kstuff/include/fpkg-keytab.h"), encoding="utf-8").read()
-        fw_profile_h = open(os.path.join(REPO_ROOT, "layer1_kstuff/include/fpkg-firmware-profile.h"), encoding="utf-8").read()
-        fpkg_profiles = open(os.path.join(REPO_ROOT, "layer1_kstuff/src/fpkg/fpkg_profiles.inc"), encoding="utf-8").read()
-        msgbuf_profiles = open(os.path.join(REPO_ROOT, "layer1_kstuff/src/fpkg/fpkg_msgbuf_profiles.inc"), encoding="utf-8").read()
+        with open(os.path.join(REPO_ROOT, "layer1_kstuff/src/core/offsets.c"), encoding="utf-8") as fp:
+            offsets_c = fp.read()
+        with open(os.path.join(REPO_ROOT, "layer1_kstuff/src/core/core_main.c"), encoding="utf-8") as fp:
+            core_main = fp.read()
+        with open(os.path.join(REPO_ROOT, "layer1_kstuff/include/fpkg-keytab.h"), encoding="utf-8") as fp:
+            keytab_h = fp.read()
+        with open(os.path.join(REPO_ROOT, "layer1_kstuff/include/fpkg-firmware-profile.h"), encoding="utf-8") as fp:
+            fw_profile_h = fp.read()
+        with open(os.path.join(REPO_ROOT, "layer1_kstuff/src/fpkg/fpkg_profiles.inc"), encoding="utf-8") as fp:
+            fpkg_profiles = fp.read()
+        with open(os.path.join(REPO_ROOT, "layer1_kstuff/src/fpkg/fpkg_msgbuf_profiles.inc"), encoding="utf-8") as fp:
+            msgbuf_profiles = fp.read()
 
         for fw in SUPPORTED_14XX:
             fw_under = f"{fw[:2]}_{fw[2:]}"
@@ -94,10 +100,14 @@ class TestKstuffDlc(unittest.TestCase):
         self.assertIn("0xdeabc0ffee000000ull", sa)
 
     def test_layer2_sandbox_and_sigpipe_invariants(self):
-        main_c = open(os.path.join(REPO_ROOT, "layer2_dlc_daemon/src/main.c"), encoding="utf-8").read()
-        launcher_c = open(os.path.join(REPO_ROOT, "launcher/main.c"), encoding="utf-8").read()
+        with open(os.path.join(REPO_ROOT, "layer2_dlc_daemon/src/main.c"), encoding="utf-8") as fp:
+            main_c = fp.read()
+        with open(os.path.join(REPO_ROOT, "launcher/main.c"), encoding="utf-8") as fp:
+            launcher_c = fp.read()
         self.assertIn("/mnt/sandbox", main_c)
         self.assertIn("prune_closed_sandboxes", main_c)
+        self.assertIn("dlc_unmount_overlay_paths", main_c)
+        self.assertIn("app0_is_ready", main_c)
         self.assertIn("signal(SIGPIPE, SIG_IGN)", main_c)
         self.assertIn("signal(SIGPIPE, SIG_IGN)", launcher_c)
 

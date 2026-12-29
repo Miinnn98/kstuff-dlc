@@ -11,6 +11,7 @@
 #include <errno.h>
 #include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -19,17 +20,27 @@
 extern uint32_t kernel_get_fw_version(void);
 #endif
 
-#define MAX_ACTIVE_SANDBOXES 64
-#define SANDBOX_NAME_MAX     64
-#define DEFAULT_SPRX_DIR     "/data/kstuff-dlc/sprx"
-#define SANDBOX_ROOT         "/mnt/sandbox"
-#define DATA_DLC_ROOT        "/data/dlc"
+#define MAX_ACTIVE_SANDBOXES    16
+#define SANDBOX_NAME_MAX        64
+#define SANDBOX_WAIT_MAX_POLLS  5U
+#define SANDBOX_APPLY_MAX_RETRY 5U
+#define POLL_INTERVAL_US        500000U
+#define DEFAULT_SPRX_DIR        "/data/kstuff-dlc/sprx"
+#define SANDBOX_ROOT            "/mnt/sandbox"
+#define DATA_DLC_ROOT           "/data/dlc"
 
 typedef struct {
     char sandbox_name[SANDBOX_NAME_MAX];
     char app0_path[DLC_PATH_MAX];
+    char mounted_paths[OVERLAY_MAX_MOUNTS][DLC_PATH_MAX];
+    size_t mounted_count;
+    unsigned wait_polls;
+    unsigned apply_retries;
+    bool done;
 } active_sandbox_t;
 
+static active_sandbox_t g_active[MAX_ACTIVE_SANDBOXES];
+static size_t g_active_count = 0;
 static volatile sig_atomic_t g_running = 1;
 
 static void handle_sig(int sig) {
@@ -40,6 +51,26 @@ static void handle_sig(int sig) {
 static bool dir_exists(const char *path) {
     struct stat st;
     return path && path[0] != '\0' && stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+static bool file_readable(const char *path) {
+    struct stat st;
+    return path && path[0] != '\0' && stat(path, &st) == 0;
+}
+
+/* Wait until app0 has either sce_sys/param.json or eboot.bin populated by SceShellCore. */
+static bool app0_is_ready(const char *app0) {
+    char pjson[DLC_PATH_MAX];
+    char eboot[DLC_PATH_MAX];
+    if (snprintf(pjson, sizeof(pjson), "%s/sce_sys/param.json", app0) < (int)sizeof(pjson) &&
+        file_readable(pjson)) {
+        return true;
+    }
+    if (snprintf(eboot, sizeof(eboot), "%s/eboot.bin", app0) < (int)sizeof(eboot) &&
+        file_readable(eboot)) {
+        return true;
+    }
+    return false;
 }
 
 /* Match PS5 sandbox directory names like "PPSA01234_000" or "CUSA01234_000". */
@@ -55,29 +86,41 @@ static bool parse_sandbox_title(const char *name, char *tid_out) {
     return true;
 }
 
-static bool sandbox_is_tracked(const active_sandbox_t *active, size_t count, const char *name) {
-    for (size_t i = 0; i < count; i++) {
-        if (strcmp(active[i].sandbox_name, name) == 0) {
-            return true;
+static active_sandbox_t *find_or_alloc_sandbox(const char *name, const char *app0) {
+    for (size_t i = 0; i < g_active_count; i++) {
+        if (strcmp(g_active[i].sandbox_name, name) == 0) {
+            return &g_active[i];
         }
     }
-    return false;
+    if (g_active_count >= MAX_ACTIVE_SANDBOXES) {
+        return NULL;
+    }
+    active_sandbox_t *slot = &g_active[g_active_count++];
+    memset(slot, 0, sizeof(*slot));
+    snprintf(slot->sandbox_name, SANDBOX_NAME_MAX, "%.63s", name);
+    snprintf(slot->app0_path, DLC_PATH_MAX, "%s", app0);
+    return slot;
 }
 
-/* Evict sandboxes whose app0 directory vanished so relaunching re-applies cleanly. */
-static void prune_closed_sandboxes(active_sandbox_t *active, size_t *count) {
+/* Evict sandboxes whose app0 vanished and unmount any remaining nullfs overlays in reverse order. */
+static void prune_closed_sandboxes(void) {
     size_t out = 0;
-    for (size_t i = 0; i < *count; i++) {
-        if (dir_exists(active[i].app0_path)) {
+    for (size_t i = 0; i < g_active_count; i++) {
+        if (dir_exists(g_active[i].app0_path)) {
             if (out != i) {
-                active[out] = active[i];
+                g_active[out] = g_active[i];
             }
             out++;
         } else {
-            dlc_logf(DLC_LOG_DEBUG, "sandbox closed: %s", active[i].sandbox_name);
+            dlc_logf(DLC_LOG_DEBUG, "sandbox closed: %s (unmounting %zu overlay path(s))",
+                     g_active[i].sandbox_name, g_active[i].mounted_count);
+            if (g_active[i].mounted_count > 0) {
+                (void)dlc_unmount_overlay_paths(g_active[i].mounted_paths,
+                                                g_active[i].mounted_count);
+            }
         }
     }
-    *count = out;
+    g_active_count = out;
 }
 
 static void check_sprx_staging(void) {
@@ -123,8 +166,8 @@ static void find_dlc_root_for_title(const char *tid, char *out, size_t cap) {
     }
 }
 
-static void scan_active_sandboxes(active_sandbox_t *active, size_t *active_count) {
-    prune_closed_sandboxes(active, active_count);
+static void scan_active_sandboxes(dlc_manifest_t *manifest, overlay_plan_t *plan) {
+    prune_closed_sandboxes();
 
     DIR *d = opendir(SANDBOX_ROOT);
     if (!d) {
@@ -135,13 +178,7 @@ static void scan_active_sandboxes(active_sandbox_t *active, size_t *active_count
     struct dirent *ent;
     while ((ent = readdir(d)) != NULL) {
         char tid[DLC_TITLE_ID_LEN + 1];
-        if (!parse_sandbox_title(ent->d_name, tid)) {
-            continue;
-        }
-        if (strlen(ent->d_name) >= SANDBOX_NAME_MAX) {
-            continue;
-        }
-        if (sandbox_is_tracked(active, *active_count, ent->d_name)) {
+        if (!parse_sandbox_title(ent->d_name, tid) || strlen(ent->d_name) >= SANDBOX_NAME_MAX) {
             continue;
         }
 
@@ -151,51 +188,67 @@ static void scan_active_sandboxes(active_sandbox_t *active, size_t *active_count
             continue;
         }
 
+        active_sandbox_t *slot = find_or_alloc_sandbox(ent->d_name, app0);
+        if (!slot || slot->done) {
+            continue;
+        }
+
         if (strncmp(tid, "CUSA", 4) == 0) {
-            dlc_logf(DLC_LOG_DEBUG, "%s: PS4 sandbox %.63s stays on Layer 1 native kstuff path", tid, ent->d_name);
-            if (*active_count < MAX_ACTIVE_SANDBOXES) {
-                snprintf(active[*active_count].sandbox_name, SANDBOX_NAME_MAX, "%.63s", ent->d_name);
-                memcpy(active[*active_count].app0_path, app0, (size_t)n + 1);
-                (*active_count)++;
-            }
+            dlc_logf(DLC_LOG_DEBUG, "%s: PS4 sandbox %.63s stays on Layer 1 native kstuff path",
+                     tid, ent->d_name);
+            slot->done = true;
+            continue;
+        }
+
+        if (!app0_is_ready(app0) && slot->wait_polls < SANDBOX_WAIT_MAX_POLLS) {
+            slot->wait_polls++;
+            dlc_logf(DLC_LOG_DEBUG, "%s: waiting for %s initialization (%u/%u)",
+                     tid, app0, slot->wait_polls, SANDBOX_WAIT_MAX_POLLS);
             continue;
         }
 
         char dlc_root[DLC_PATH_MAX];
         find_dlc_root_for_title(tid, dlc_root, sizeof(dlc_root));
 
-        dlc_manifest_t manifest;
-        if (dlc_scan_title_dirs(tid, app0, dlc_root, DEFAULT_SPRX_DIR, &manifest) != 0) {
+        if (dlc_scan_title_dirs(tid, app0, dlc_root, DEFAULT_SPRX_DIR, manifest) != 0) {
             dlc_logf(DLC_LOG_WARN, "%s: sandbox scan failed (%s)", tid, app0);
+            slot->done = true;
             continue;
         }
-        snprintf(manifest.sandbox_app0, sizeof(manifest.sandbox_app0), "%s", app0);
+        snprintf(manifest->sandbox_app0, sizeof(manifest->sandbox_app0), "%s", app0);
 
-        overlay_plan_t plan;
-        if (dlc_build_overlay_plan(&manifest, &plan) != 0) {
+        if (dlc_build_overlay_plan(manifest, plan) != 0) {
             dlc_logf(DLC_LOG_WARN, "%s: failed to build overlay plan", tid);
+            slot->done = true;
             continue;
         }
 
         dlc_logf(DLC_LOG_DEBUG, "%s (%s): entries=%zu route=%s mounts=%zu",
-                 tid, ent->d_name, manifest.count,
-                 plan.route == DLC_ROUTE_USERLAND_OVERLAY ? "USERLAND_OVERLAY" : "NATIVE_KSTUFF",
-                 plan.mount_count);
+                 tid, ent->d_name, manifest->count,
+                 plan->route == DLC_ROUTE_USERLAND_OVERLAY ? "USERLAND_OVERLAY" : "NATIVE_KSTUFF",
+                 plan->mount_count);
 
-        if (plan.route == DLC_ROUTE_USERLAND_OVERLAY) {
-            if (dlc_apply_overlay_plan(&manifest, &plan) == 0) {
+        if (plan->route == DLC_ROUTE_USERLAND_OVERLAY) {
+            if (dlc_apply_overlay_plan(manifest, plan) == 0) {
+                for (size_t m = 0; m < plan->mount_count && m < OVERLAY_MAX_MOUNTS; m++) {
+                    snprintf(slot->mounted_paths[m], DLC_PATH_MAX, "%s", plan->mounts[m].dst_path);
+                }
+                slot->mounted_count = plan->mount_count;
+                slot->done = true;
                 dlc_logf(DLC_LOG_INFO, "applied overlay for %s in %s (%zu entries, %zu mounts)",
-                         tid, app0, manifest.count, plan.mount_count);
+                         tid, app0, manifest->count, plan->mount_count);
             } else {
-                dlc_logf(DLC_LOG_ERROR, "overlay apply failed for %s in %s (errno=%d: %s)",
+                slot->apply_retries++;
+                dlc_logf(DLC_LOG_ERROR,
+                         "overlay apply attempt %u/%u failed for %s in %s (errno=%d: %s)",
+                         slot->apply_retries, SANDBOX_APPLY_MAX_RETRY,
                          tid, app0, errno, strerror(errno));
+                if (slot->apply_retries >= SANDBOX_APPLY_MAX_RETRY) {
+                    slot->done = true;
+                }
             }
-        }
-
-        if (*active_count < MAX_ACTIVE_SANDBOXES) {
-            snprintf(active[*active_count].sandbox_name, SANDBOX_NAME_MAX, "%.63s", ent->d_name);
-            memcpy(active[*active_count].app0_path, app0, (size_t)n + 1);
-            (*active_count)++;
+        } else {
+            slot->done = true;
         }
     }
 
@@ -220,14 +273,24 @@ int main(void) {
     dlc_logf(DLC_LOG_INFO, "watching %s + %s (PS4 CUSA* stays on Layer 1)", SANDBOX_ROOT, DATA_DLC_ROOT);
     check_sprx_staging();
 
-    active_sandbox_t active[MAX_ACTIVE_SANDBOXES];
-    size_t active_count = 0;
-
-    while (g_running) {
-        scan_active_sandboxes(active, &active_count);
-        sleep(2);
+    dlc_manifest_t *manifest = calloc(1, sizeof(*manifest));
+    overlay_plan_t *plan = calloc(1, sizeof(*plan));
+    if (!manifest || !plan) {
+        dlc_logf(DLC_LOG_ERROR, "failed to allocate Layer 2 scratch buffers");
+        free(manifest);
+        free(plan);
+        dlc_log_shutdown();
+        return 1;
     }
 
+    while (g_running) {
+        scan_active_sandboxes(manifest, plan);
+        usleep(POLL_INTERVAL_US);
+    }
+
+    prune_closed_sandboxes();
+    free(manifest);
+    free(plan);
     dlc_logf(DLC_LOG_INFO, "exiting cleanly");
     dlc_log_shutdown();
     return 0;

@@ -87,13 +87,13 @@ kstuff-dlc.elf (launcher)
 
 ### Required Test Cases
 
-| Test | What to Run | Expected Pass Criteria |
+| Test | What to Run | Exact Log Confirmation |
 | :--- | :--- | :--- |
-| **1. PS4 FPKG + DLC** | Launch a `CUSA*` title with installed PS4 DLC (`ac.pkg`). | Game & DLC unlock natively via Layer 1 (`kstuff-dlc.log` shows `PS4 title stays on Layer 1`). |
-| **2. PS5 Plaintext FPKG** | Launch a `PPRPLAIN-NOAUTH!` PS5 FPKG. | Boots and runs normally with 0 GB copied to SSD. |
-| **3. PS5 Encrypted FPKG / DLC + License Repair** | Install an AES-XTS encrypted FPKG DLC (`00..00`), including one installed prior to loading `kstuff`, and launch the base game. | DLC unlocks without extracting to SSD; `klog.txt` shows `A53 key hook for encrypted FPKGs verified`, `P2 keyed reserve` / `release`, and `license: added ...` (or `already present`). |
-| **4. Folder Dump / Unlocker** | Launch a `PPSA*` dump with `/data/dlc/<TITLE_ID>/addcont*` (or USB) or embedded Content IDs. | `kstuff-dlc.log` shows `3/3 dlc_emu modules found`, `nmount(... -> /mnt/sandbox/.../app0/..., ro=1) ok`, `wrote .../dlc_emu.ini`, and DLC appears in-game. |
-| **5. Rest Mode Stress** | Suspend the PS5 to Rest Mode while a game is open, wait 15 seconds, wake the console, and test another FPKG/DLC launch. | No kernel panic on suspend/wake; FPKGs & DLCs continue working (`klog.txt` must not show `rest mode is off` or `CRITICAL`). |
+| **1. Layer 1 Firmware & Boot (`14.40` / `14.42`)** | Send `kstuff-dlc-debug.elf` via `elfldr` (`9021`) and wait for PS5 notification. | `klog.txt` shows `kstuff-ng: DIAG fwver=0x1440` (or `0x1442`), `FPKG patch installed successfully`, and `A53 key hook for encrypted FPKGs verified`; `kstuff-dlc.log` shows `Layer 2 active fw=0x14400000` (or `0x14420000`). |
+| **2. PS4 FPKG + DLC** | Launch a `CUSA*` title with installed PS4 DLC (`ac.pkg`). | Game & DLC unlock natively via Layer 1; `kstuff-dlc.log` logs `PS4 sandbox CUSA... stays on Layer 1 native kstuff path`. |
+| **3. PS5 Plaintext & Encrypted FPKG + License Repair** | Launch a `PPRPLAIN-NOAUTH!` FPKG and an AES-XTS encrypted FPKG DLC (`00..00`, including one installed before loading kstuff). | Both work with 0 GB copied to SSD; `klog.txt` shows `P2 keyed reserve` / `release` and `license: added ...` (or `already present`). |
+| **4. Folder Dump / Unlocker (`addcont*` & `dlc_emu.ini`)** | Launch a `PPSA*` dump with `/data/dlc/<TITLE_ID>/addcont*` (or `dlc_emu.ini` preset) while `kstuff-dlc.log` is active. | `kstuff-dlc.log` logs `3/3 dlc_emu modules found`, `nmount(... -> /mnt/sandbox/<TITLE_ID>_000/app0/..., ro=1) ok`, `wrote .../dlc_emu.ini`, and `applied overlay for <TITLE_ID>`. |
+| **5. Close, Relaunch & Rest Mode** | Close the `PPSA*` game, relaunch it, then test Suspend/Resume (Rest Mode) with a game running. | On close: `sandbox closed: <TITLE_ID>_000 (unmounting ...)`; on relaunch: fresh `applied overlay for <TITLE_ID>` without errors; on wake: no KP and FPKGs/DLCs stay active (`klog.txt` must not show `CRITICAL` or `rest mode is off`). |
 
 ### After Testing: Collect & Send Logs
 1. Connect via FTP and download:

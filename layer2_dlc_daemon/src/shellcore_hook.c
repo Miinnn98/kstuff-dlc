@@ -1,4 +1,4 @@
-// layer2_dlc_daemon/src/shellcore_hook.c — nullfs mount & atomic dlc_emu.ini writer
+// layer2_dlc_daemon/src/shellcore_hook.c — nullfs mount/unmount & atomic dlc_emu.ini writer
 
 #include "shellcore_hook.h"
 #include "dlc_log.h"
@@ -99,11 +99,34 @@ static int default_mount_nullfs(const char *src_path, const char *dst_path, bool
 #endif
 }
 
+static int default_unmount_nullfs(const char *dst_path, void *ctx) {
+    (void)ctx;
+    if (!dst_path || dst_path[0] == '\0') {
+        return 0;
+    }
+#if defined(__PROSPERO__) || defined(__FreeBSD__)
+    if (unmount(dst_path, MNT_FORCE) == 0) {
+        dlc_logf(DLC_LOG_DEBUG, "unmount(%s) ok", dst_path);
+        return 0;
+    }
+    if (errno == ENOENT || errno == EINVAL) {
+        /* Already unmounted by SceShellCore when sandbox tore down. */
+        return 0;
+    }
+    dlc_logf(DLC_LOG_WARN, "unmount(%s) failed (errno=%d: %s)", dst_path, errno, strerror(errno));
+    return -1;
+#else
+    dlc_logf(DLC_LOG_DEBUG, "nullfs unmount (host stub): %s", dst_path);
+    return 0;
+#endif
+}
+
 static int default_write_file_atomic(const char *dst_path, const void *data, size_t size, void *ctx) {
     (void)ctx;
     if (!dst_path || !data) {
         return -1;
     }
+    /* Keep temp file in the exact same directory as dst_path so rename() never hits EXDEV. */
     char tmp_path[DLC_PATH_MAX + 8];
     int n = snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", dst_path);
     if (n < 0 || (size_t)n >= sizeof(tmp_path)) {
@@ -111,15 +134,19 @@ static int default_write_file_atomic(const char *dst_path, const void *data, siz
     }
     FILE *fp = fopen(tmp_path, "wb");
     if (!fp) {
+        dlc_logf(DLC_LOG_ERROR, "fopen(%s) failed (errno=%d: %s)", tmp_path, errno, strerror(errno));
         return -1;
     }
     size_t written = fwrite(data, 1, size, fp);
     int close_rc = fclose(fp);
     if (written != size || close_rc != 0) {
+        dlc_logf(DLC_LOG_ERROR, "write/close(%s) failed (errno=%d: %s)", tmp_path, errno, strerror(errno));
         unlink(tmp_path);
         return -1;
     }
     if (rename(tmp_path, dst_path) != 0) {
+        dlc_logf(DLC_LOG_ERROR, "rename(%s -> %s) failed (errno=%d: %s)",
+                 tmp_path, dst_path, errno, strerror(errno));
         unlink(tmp_path);
         return -1;
     }
@@ -156,9 +183,14 @@ int dlc_apply_overlay_plan_with_ops(const dlc_manifest_t *manifest,
     }
 
     if (plan->generate_ini) {
-        char ini_buf[16384];
-        int bytes = dlc_ini_generate(manifest, ini_buf, sizeof(ini_buf));
+        enum { INI_BUF_CAP = 16384 };
+        char *ini_buf = malloc(INI_BUF_CAP);
+        if (!ini_buf) {
+            return -1;
+        }
+        int bytes = dlc_ini_generate(manifest, ini_buf, INI_BUF_CAP);
         if (bytes < 0) {
+            free(ini_buf);
             return -1;
         }
         const char *root = (manifest->sandbox_app0[0] != '\0') ? manifest->sandbox_app0
@@ -166,11 +198,12 @@ int dlc_apply_overlay_plan_with_ops(const dlc_manifest_t *manifest,
         char ini_path[DLC_PATH_MAX + 32];
         int n = snprintf(ini_path, sizeof(ini_path), "%s/dlc_emu.ini", root);
         if (n < 0 || (size_t)n >= sizeof(ini_path)) {
+            free(ini_buf);
             return -1;
         }
-        if (write_fn(ini_path, ini_buf, (size_t)bytes, ctx) != 0) {
-            dlc_logf(DLC_LOG_ERROR, "failed writing %s (%d bytes, errno=%d: %s)",
-                     ini_path, bytes, errno, strerror(errno));
+        int wrc = write_fn(ini_path, ini_buf, (size_t)bytes, ctx);
+        free(ini_buf);
+        if (wrc != 0) {
             return -1;
         }
         dlc_logf(DLC_LOG_DEBUG, "wrote %s (%d bytes)", ini_path, bytes);
@@ -181,4 +214,27 @@ int dlc_apply_overlay_plan_with_ops(const dlc_manifest_t *manifest,
 
 int dlc_apply_overlay_plan(const dlc_manifest_t *manifest, const overlay_plan_t *plan) {
     return dlc_apply_overlay_plan_with_ops(manifest, plan, NULL);
+}
+
+int dlc_unmount_overlay_paths_with_ops(const char (*paths)[DLC_PATH_MAX],
+                                       size_t count,
+                                       const dlc_apply_ops_t *ops) {
+    if (!paths || count == 0) {
+        return 0;
+    }
+    int (*unmount_fn)(const char *, void *) =
+        (ops && ops->unmount_nullfs) ? ops->unmount_nullfs : default_unmount_nullfs;
+    void *ctx = ops ? ops->ctx : NULL;
+
+    int status = 0;
+    for (size_t rev = count; rev > 0; rev--) {
+        if (unmount_fn(paths[rev - 1], ctx) != 0) {
+            status = -1;
+        }
+    }
+    return status;
+}
+
+int dlc_unmount_overlay_paths(const char (*paths)[DLC_PATH_MAX], size_t count) {
+    return dlc_unmount_overlay_paths_with_ops(paths, count, NULL);
 }

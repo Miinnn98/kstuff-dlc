@@ -9,6 +9,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 
@@ -45,8 +46,12 @@ static void inspect_param_json(const char *app_root, const char *expected_tid) {
                  expected_tid, pjson, errno);
         return;
     }
-    char buf[8192];
-    size_t n = fread(buf, 1, sizeof(buf) - 1, fp);
+    char *buf = malloc(8192);
+    if (!buf) {
+        fclose(fp);
+        return;
+    }
+    size_t n = fread(buf, 1, 8191, fp);
     fclose(fp);
     buf[n] = '\0';
 
@@ -54,8 +59,10 @@ static void inspect_param_json(const char *app_root, const char *expected_tid) {
     char parsed_cid[64] = {0};
     if (dlc_parse_param_json(buf, n, parsed_tid, sizeof(parsed_tid), parsed_cid, sizeof(parsed_cid)) != 0) {
         dlc_logf(DLC_LOG_WARN, "%s: failed to parse titleId from %s", expected_tid, pjson);
+        free(buf);
         return;
     }
+    free(buf);
     dlc_logf(DLC_LOG_DEBUG, "%s: param.json titleId=%s contentId=%s",
              expected_tid, parsed_tid, parsed_cid[0] ? parsed_cid : "(none)");
     if (strncmp(parsed_tid, expected_tid, DLC_TITLE_ID_LEN) != 0) {
@@ -74,7 +81,11 @@ int dlc_scan_file_for_ids(const char *path, dlc_manifest_t *manifest) {
     }
 
     enum { CHUNK = 65536, OVERLAP = DLC_CONTENT_ID_LEN };
-    uint8_t buf[CHUNK + OVERLAP];
+    uint8_t *buf = malloc(CHUNK + OVERLAP);
+    if (!buf) {
+        fclose(fp);
+        return -1;
+    }
     size_t carry = 0;
     int total_added = 0;
 
@@ -96,8 +107,22 @@ int dlc_scan_file_for_ids(const char *path, dlc_manifest_t *manifest) {
         }
     }
 
+    free(buf);
     fclose(fp);
     return total_added;
+}
+
+static void load_presets_from_dir(const char *dir, dlc_manifest_t *manifest) {
+    if (!dir || dir[0] == '\0') {
+        return;
+    }
+    char preset_ini[DLC_PATH_MAX];
+    if (snprintf(preset_ini, sizeof(preset_ini), "%.*s/dlc_emu.ini", DLC_PATH_MAX - 16, dir) < (int)sizeof(preset_ini) &&
+        file_exists(preset_ini)) {
+        int loaded = dlc_load_ini_presets(preset_ini, manifest);
+        dlc_logf(DLC_LOG_DEBUG, "%s: loaded %d preset(s) from %s",
+                 manifest->title_id, loaded, preset_ini);
+    }
 }
 
 static void scan_addcont_dirs(const char *dlc_root, dlc_manifest_t *manifest) {
@@ -172,6 +197,10 @@ int dlc_scan_title_dirs(const char *title_id,
         snprintf(manifest->dlc_emu_sprx_dir, sizeof(manifest->dlc_emu_sprx_dir), "%s", sprx_dir);
     }
 
+    /* Load manual user presets BEFORE scanning eboot.bin/addcont* so PSCONS/custom labels win. */
+    load_presets_from_dir(dlc_root, manifest);
+    load_presets_from_dir(app_root, manifest);
+
     if (app_root && app_root[0] != '\0') {
         inspect_param_json(app_root, manifest->title_id);
 
@@ -194,13 +223,6 @@ int dlc_scan_title_dirs(const char *title_id,
     }
 
     if (dlc_root && dlc_root[0] != '\0') {
-        char preset_ini[DLC_PATH_MAX];
-        if (snprintf(preset_ini, sizeof(preset_ini), "%.*s/dlc_emu.ini", DLC_PATH_MAX - 16, dlc_root) < (int)sizeof(preset_ini) &&
-            file_exists(preset_ini)) {
-            int loaded = dlc_load_ini_presets(preset_ini, manifest);
-            dlc_logf(DLC_LOG_DEBUG, "%s: loaded %d preset(s) from %s",
-                     manifest->title_id, loaded, preset_ini);
-        }
         scan_addcont_dirs(dlc_root, manifest);
     }
 
