@@ -22,7 +22,7 @@
   <a href="https://github.com/Miinnn98/kstuff-dlc/releases/latest"><strong>Download Release</strong></a> &nbsp;·&nbsp;
   <a href="#architecture">Architecture</a> &nbsp;·&nbsp;
   <a href="#format-support-matrix">Format Matrix</a> &nbsp;·&nbsp;
-  <a href="GUIDE.md">Testing Guide (ES)</a> &nbsp;·&nbsp;
+  <a href="GUIDE.md">Testing Guide</a> &nbsp;·&nbsp;
   <a href="#building-from-source">Build</a>
 </p>
 
@@ -89,7 +89,7 @@ kstuff-dlc/
 │   ├── include/                  # dlc_types.h, ini_gen.h, entitlement_scan.h, overlay_plan.h
 │   └── src/                      # main.c, ini_gen.c, entitlement_scan.c, overlay_plan.c, shellcore_hook.c
 ├── tests/                        # Host unit tests (Python unittest)
-├── GUIDE.md                      # Step-by-step build & PS5 testing guide (Spanish)
+├── GUIDE.md                      # Step-by-step build & PS5 testing guide
 ├── Makefile
 └── LICENSE                       # GPL-3.0
 ```

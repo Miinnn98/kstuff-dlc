@@ -1,30 +1,30 @@
-# Guía paso a paso: Cómo compilar y probar `kstuff-dlc` (PS5 14.00–14.42)
+# Step-by-Step Guide: Building and Testing `kstuff-dlc` (PS5 14.00–14.42)
 
-Esta guía explica cómo compilar el payload unificado (`kstuff-dlc.elf`) y probar cada formato de DLC en una PS5 en firmware **14.00–14.42**.
-
----
-
-## Qué incluye el repositorio hoy
-
-1. **`launcher/`** — Launcher multi-ELF (`kstuff-dlc.elf`) que embebe y arranca secuencialmente:
-   - **Capa 1 (`prebuilt/kstuff.elf`)**: Motor nativo en kernel/UELF/A53 (FPKGs PS4, FPKGs PS5 plaintext, FPKGs PS5 AES-XTS passcode `00..00`, restaurador de `fake<id>.rif/.idx`).
-   - **Capa 2 (`dlc_daemon.elf`)**: Micro-daemon en userland para overlays `nullfs` en `/app0`, generación de `dlc_emu.ini`, escaneo de Content IDs y carga de las 3 `.sprx` de `dlc_emu`.
-2. **`tests/`** — Suite de tests unitarios en Python ejecutables en Windows o Linux.
-3. **`.github/workflows/build.yml`** — CI que compila `dlc_daemon.elf` con `ps5-payload-dev/sdk` y ejecuta los tests.
-
-> **Importante:** En Windows sin WSL/SDK no se puede compilar el `.elf` de PS5 localmente; usa **WSL2 (Ubuntu 24.04)**, **Linux**, o descarga el artefacto `dlc_daemon.elf` desde **GitHub Actions**.
+This guide explains how to build the unified payload (`kstuff-dlc.elf`) and test every DLC format on a PlayStation 5 running firmware **14.00–14.42**.
 
 ---
 
-## Paso 1 — Preparar el entorno de compilación (WSL2 / Ubuntu 24.04)
+## Repository Overview
 
-En Windows, si quieres compilar localmente:
+1. **`launcher/`** — Multi-ELF launcher (`kstuff-dlc.elf`) that embeds and dispatches both layers sequentially via local `elfldr` (`127.0.0.1:9021`):
+   - **Layer 1 (`prebuilt/kstuff.elf`)**: Native kernel / UELF / A53 engine (PS4 FPKGs, PS5 plaintext FPKGs, PS5 AES-XTS FPKGs with passcode `00..00`, and startup `fake<id>.rif/.idx` restoration).
+   - **Layer 2 (`dlc_daemon.elf`)**: Lightweight userland daemon for `nullfs` overlays in `/app0`, `dlc_emu.ini` auto-generation, Content ID scanning, and loading the 3 `dlc_emu` `.sprx` modules.
+2. **`tests/`** — Python host unit tests runnable on Windows or Linux.
+3. **`.github/workflows/build.yml`** — CI workflow that compiles `dlc_daemon.elf` and `kstuff-dlc.elf` with `ps5-payload-dev/sdk`, runs host tests, and publishes GitHub Releases on `v*` tags.
+
+> **Note:** On Windows without WSL2 or the PS5 SDK, you cannot compile PS5 `.elf` binaries directly on the host. Download the prebuilt release from [GitHub Releases](https://github.com/Miinnn98/kstuff-dlc/releases/latest) or build inside **WSL2 (Ubuntu 24.04)** / **Linux**.
+
+---
+
+## Step 1 — Set Up the Build Environment (WSL2 / Ubuntu 24.04)
+
+On Windows, install Ubuntu 24.04 in WSL2 if needed:
 
 ```powershell
 wsl --install -d Ubuntu-24.04
 ```
 
-Dentro de Ubuntu 24.04 / Linux:
+Inside Ubuntu 24.04 / Linux, install build tools and compile the pinned `ps5-payload-dev/sdk`:
 
 ```bash
 sudo apt-get update
@@ -39,76 +39,74 @@ export PS5_PAYLOAD_SDK=~/ps5-payload-sdk
 
 ---
 
-## Paso 2 — Colocar Capa 1 (`kstuff.elf`) y compilar `kstuff-dlc.elf`
+## Step 2 — Place Layer 1 (`kstuff.elf`) and Build `kstuff-dlc.elf`
 
-1. Obtén o compila tu `kstuff.elf` para **14.00–14.42** (por ejemplo desde tu build de `kstuff-ng` / `ElKerninoStuff` con soporte AES-XTS en A53).
-2. Cópialo dentro de `launcher/prebuilt/kstuff.elf`:
+1. `launcher/prebuilt/kstuff.elf` is already included for `14.00–14.42`. To swap it with your own `kstuff-ng` / `ElKerninoStuff` build:
 
 ```bash
-mkdir -p launcher/prebuilt
-cp /ruta/a/tu/kstuff.elf launcher/prebuilt/kstuff.elf
+cp /path/to/your/kstuff.elf launcher/prebuilt/kstuff.elf
 ```
 
-3. Compila todo el proyecto:
+2. Build both layers and the unified launcher:
 
 ```bash
 make PS5_PAYLOAD_SDK=~/ps5-payload-sdk
 ```
 
-Esto genera:
+Outputs:
 - `layer2_dlc_daemon/build/dlc_daemon.elf`
-- `launcher/build/kstuff-dlc.elf` (el ELF único final).
+- `launcher/build/kstuff-dlc.elf` (single unified payload)
 
 ---
 
-## Paso 3 — Preparar los archivos de Capa 2 en la PS5 (solo si usas dumps/unlockers)
+## Step 3 — Stage Layer 2 Files on the PS5 (Only for Dumps / Unlockers)
 
-Si solo usas FPKGs instalados (PS4 o PS5), **no necesitas archivos extra** (Capa 1 los monta con 0 GB extra).
+If you only use installed FPKGs (PS4 or PS5), **no extra files are required** — Layer 1 handles them natively with **0 GB extra disk space**.
 
-Para dumps en carpeta, `.ffpkg`, `.exfat` o unlockers `PSAL`/`PSCONS`:
-1. Coloca las 3 `.sprx` de `drakmor/dlc_emu` (`libSceAppContent.sprx`, `libSceNpEntitlementAccess.sprx`, `libSceGameUpdate.sprx`) en tu directorio de trabajo en PS5 (p. ej. `/data/kstuff-dlc/sprx/`).
-2. Si el juego es un backport con carpeta `fakelib`, mantén su ruta configurada para que el planner la monte antes del overlay de `sce_module`.
-3. Para DLCs en carpeta, coloca los directorios `addcont*` en `/data/dlc/<TITLE_ID>/` o en USB.
+For folder dumps, `.ffpkg`, `.exfat`, or `PSAL`/`PSCONS` entitlement unlockers:
+1. Copy the 3 `drakmor/dlc_emu` `.sprx` files (`libSceAppContent.sprx`, `libSceNpEntitlementAccess.sprx`, `libSceGameUpdate.sprx`) to your PS5 working directory (e.g., `/data/kstuff-dlc/sprx/`).
+2. If the game is a backport with a `fakelib` directory, keep its path configured so the overlay planner mounts it before the `sce_module` overlay.
+3. For folder-based DLCs, place `addcont*` directories under `/data/dlc/<TITLE_ID>/` or on USB storage.
 
 ---
 
-## Paso 4 — Enviar y probar en la PS5 (14.00–14.42)
+## Step 4 — Deploy and Run on PS5 (14.00–14.42)
 
-1. Ejecuta el jailbreak habitual en tu PS5 14.00–14.42 hasta tener el cargador de payloads activo (puerto `9021` con `elfldr`).
-2. (Opcional pero recomendado) Abre un listener de `klogsrv` / `socat` para ver los logs en tiempo real.
-3. Envía el payload único:
+1. Run your jailbreak on PS5 (`14.00–14.42`) until `elfldr` is listening on port `9021`.
+2. *(Optional)* Start a `klogsrv` / `socat` listener to watch console logs in real time.
+3. Send the unified payload:
 
 ```bash
-socat -t 99999999 - TCP:<IP_DE_TU_PS5>:9021 < launcher/build/kstuff-dlc.elf
+socat -t 99999999 - TCP:<PS5_IP>:9021 < launcher/build/kstuff-dlc.elf
 ```
 
-4. Comprueba en consola / logs:
-   - `[kstuff-dlc] kstuff: spawned ...`
-   - `[kstuff-dlc] dlc_daemon: spawned ...`
-   - Notificación de PS5 confirmando que el parche FPKG de `kstuff` está listo.
+4. Check console logs / notifications:
+   - `[kstuff-dlc] kstuff: dispatched ...`
+   - `[kstuff-dlc] dlc_daemon: dispatched ...`
+   - PS5 notification confirming `kstuff` FPKG patches are active.
 
 ---
 
-## Paso 5 — Matriz de pruebas recomendada en consola
+## Step 5 — Console Test Matrix
 
-Prueba en este orden para aislar cada capa:
+Test in this order to verify each layer independently:
 
-1. **PS4 FPKG + DLC PS4 (`CUSA*`)**:
-   - Lanza el juego. Debe cargar por la ruta nativa de Capa 1 (Capa 2 ignora `CUSA*` automáticamente).
-2. **PS5 FPKG plaintext (`PPRPLAIN-NOAUTH!`)**:
-   - Lanza un FPKG plaintext. Verifica que arranca y reconoce el contenido sin extraer nada al SSD.
-3. **PS5 FPKG cifrado (AES-XTS, passcode `00..00`)**:
-   - Instala y lanza un DLC FPKG cifrado. Verifica en el log que el hook A53 entrega la clave sin duplicar archivos.
-4. **Dump en carpeta / Unlocker (`PSAL` / `PSCONS`)**:
-   - Lanza un juego en carpeta con DLCs en `/data/dlc/<TITLE_ID>/` o unlockers en `dlc_emu.ini`. Verifica que el contenido aparece desbloqueado dentro del juego.
+1. **PS4 FPKG + PS4 DLC (`CUSA*`)**:
+   - Launch the title. It must run through Layer 1's native kstuff path (Layer 2 automatically skips `CUSA*` titles).
+2. **PS5 Plaintext FPKG (`PPRPLAIN-NOAUTH!`)**:
+   - Launch a plaintext FPKG and confirm it boots and mounts without extracting to SSD.
+3. **PS5 Encrypted FPKG (AES-XTS, passcode `00..00`)**:
+   - Install and launch an encrypted FPKG DLC. Verify in logs that the A53 key hook supplies keys natively with 0 GB duplication.
+4. **Folder Dump / Entitlement Unlocker (`PSAL` / `PSCONS`)**:
+   - Launch a folder-based title with DLCs in `/data/dlc/<TITLE_ID>/` or unlockers in `dlc_emu.ini`, and verify the unlocked content appears in-game.
 5. **Rest Mode**:
-   - Pon la PS5 en reposo con el juego abierto, despiértala y comprueba que tanto los FPKGs como los DLCs siguen activos sin kernel panic.
+   - Enter Rest Mode with a game running, wake the console, and confirm both FPKGs and DLCs remain functional without a kernel panic.
 
 ---
 
-## Paso 6 — Ejecutar tests en PC (Windows o Linux)
+## Step 6 — Run Host Unit Tests (Windows or Linux)
 
-Antes de cada cambio o commit:
+Before committing changes:
 
 ```bash
 python -m unittest discover -s tests -v
