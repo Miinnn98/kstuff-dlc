@@ -31,7 +31,9 @@ kstuff-dlc.elf (launcher)
 | Dumps / Folders / `.ffpkg` / `.exfat` | Layer 2 (`nullfs` + `dlc_emu`) | 0 GB |
 | Entitlement-only unlockers (`PSAL` / `PSCONS`) | Layer 2 (`dlc_emu.ini` + ID scan) | 0 GB |
 
-## Building
+## Building & Testing
+
+See **[GUIDE.md](GUIDE.md)** for the full step-by-step build and PS5 14.00–14.42 testing walkthrough.
 
 Requires a Linux/WSL environment with the [PS5 Payload SDK](https://github.com/ps5-payload-dev/sdk):
 

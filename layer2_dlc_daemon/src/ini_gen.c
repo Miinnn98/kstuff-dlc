@@ -3,6 +3,7 @@
 #include "ini_gen.h"
 #include "overlay_plan.h"
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 
