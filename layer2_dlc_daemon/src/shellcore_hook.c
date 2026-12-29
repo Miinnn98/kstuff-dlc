@@ -39,6 +39,17 @@ int dlc_build_nullfs_spec(const overlay_mount_t *m, nullfs_mount_spec_t *spec) {
     return 0;
 }
 
+static int ensure_dir_exists(const char *path) {
+    struct stat st;
+    if (stat(path, &st) == 0) {
+        return S_ISDIR(st.st_mode) ? 0 : -1;
+    }
+    if (mkdir(path, 0755) == 0 || errno == EEXIST) {
+        return 0;
+    }
+    return -1;
+}
+
 static int default_mount_nullfs(const char *src_path, const char *dst_path, bool read_only, void *ctx) {
     (void)ctx;
     overlay_mount_t m;
@@ -55,6 +66,10 @@ static int default_mount_nullfs(const char *src_path, const char *dst_path, bool
 #if defined(__PROSPERO__) || defined(__FreeBSD__)
     struct stat st_src, st_dst;
     int src_ok = (stat(src_path, &st_src) == 0);
+    if (ensure_dir_exists(dst_path) != 0) {
+        dlc_logf(DLC_LOG_WARN, "mkdir(%s) before nmount failed (errno=%d: %s)",
+                 dst_path, errno, strerror(errno));
+    }
     int dst_ok = (stat(dst_path, &st_dst) == 0);
     struct iovec iov[NULLFS_IOV_MAX * 2];
     size_t idx = 0;
@@ -77,6 +92,7 @@ static int default_mount_nullfs(const char *src_path, const char *dst_path, bool
     dlc_logf(DLC_LOG_DEBUG, "nmount(%s -> %s, ro=%d) ok", src_path, dst_path, (int)read_only);
     return 0;
 #else
+    (void)ensure_dir_exists;
     dlc_logf(DLC_LOG_DEBUG, "nullfs mount (host stub): %s -> %s (ro=%d)",
              src_path, dst_path, (int)read_only);
     return 0;
@@ -122,7 +138,7 @@ int dlc_apply_overlay_plan_with_ops(const dlc_manifest_t *manifest,
 
     if (plan->inject_dlc_emu_sprx && manifest->dlc_emu_sprx_dir[0] == '\0') {
         dlc_logf(DLC_LOG_WARN,
-                 "%s: overlay requested but dlc_emu sprx dir missing; /app0/sce_module overlay skipped",
+                 "%s: overlay requested but dlc_emu sprx dir missing; sce_module overlay skipped",
                  manifest->title_id);
     }
 
@@ -145,7 +161,8 @@ int dlc_apply_overlay_plan_with_ops(const dlc_manifest_t *manifest,
         if (bytes < 0) {
             return -1;
         }
-        const char *root = (manifest->game_root[0] != '\0') ? manifest->game_root : "/app0";
+        const char *root = (manifest->sandbox_app0[0] != '\0') ? manifest->sandbox_app0
+                         : (manifest->game_root[0] != '\0' ? manifest->game_root : "/app0");
         char ini_path[DLC_PATH_MAX + 32];
         int n = snprintf(ini_path, sizeof(ini_path), "%s/dlc_emu.ini", root);
         if (n < 0 || (size_t)n >= sizeof(ini_path)) {

@@ -7,6 +7,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <netinet/in.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -88,6 +89,8 @@ static int spawn_via_elfldr(const char *tag, const uint8_t *start, const uint8_t
 }
 
 int main(void) {
+    /* Ignore SIGPIPE so a dropped elfldr socket returns EPIPE instead of killing launcher. */
+    signal(SIGPIPE, SIG_IGN);
     dlc_log_init("launcher", DLC_LOG_DEFAULT_PATH, DLC_LOG_MARKER_PATH);
     dlc_logf(DLC_LOG_INFO, "starting unified 14.00-14.42 payload (debug=%d, file_log=%d)",
              DLC_DEBUG, dlc_log_is_debug() ? 1 : 0);

@@ -69,7 +69,7 @@ static void test_param_json_parser(void) {
     assert(strcmp(cid, "UP0001-PPSA01234_00-BASEGAME00000001") == 0);
 }
 
-static void test_overlay_routing_and_apply(void) {
+static void test_overlay_routing_sandbox_and_apply(void) {
     dlc_manifest_t ps4;
     memset(&ps4, 0, sizeof(ps4));
     snprintf(ps4.title_id, sizeof(ps4.title_id), "CUSA01234");
@@ -86,8 +86,8 @@ static void test_overlay_routing_and_apply(void) {
     dlc_manifest_t ps5;
     memset(&ps5, 0, sizeof(ps5));
     snprintf(ps5.title_id, sizeof(ps5.title_id), "PPSA01234");
-    snprintf(ps5.game_root, sizeof(ps5.game_root), "/user/app/PPSA01234");
-    snprintf(ps5.fakelib_dir, sizeof(ps5.fakelib_dir), "/user/app/PPSA01234/fakelib");
+    snprintf(ps5.sandbox_app0, sizeof(ps5.sandbox_app0), "/mnt/sandbox/PPSA01234_000/app0");
+    snprintf(ps5.fakelib_dir, sizeof(ps5.fakelib_dir), "/mnt/sandbox/PPSA01234_000/app0/fakelib");
     snprintf(ps5.dlc_emu_sprx_dir, sizeof(ps5.dlc_emu_sprx_dir), "/data/kstuff-dlc/sprx");
 
     dlc_entry_t e_native = {
@@ -108,9 +108,10 @@ static void test_overlay_routing_and_apply(void) {
     assert(dlc_build_overlay_plan(&ps5, &ps5_plan) == 0);
     assert(ps5_plan.route == DLC_ROUTE_USERLAND_OVERLAY);
     assert(ps5_plan.mount_count == 3);
-    assert(strcmp(ps5_plan.mounts[0].dst_path, "/app0/fakelib") == 0);
-    assert(strcmp(ps5_plan.mounts[1].dst_path, "/app0/sce_module") == 0);
-    assert(strcmp(ps5_plan.mounts[2].dst_path, "/app0/addcont1") == 0);
+    assert(strcmp(ps5_plan.mounts[0].dst_path, "/mnt/sandbox/PPSA01234_000/app0/fakelib") == 0);
+    assert(strcmp(ps5_plan.mounts[1].dst_path, "/mnt/sandbox/PPSA01234_000/app0/sce_module") == 0);
+    /* Verify sequential addcont0 even though entry[0] was native */
+    assert(strcmp(ps5_plan.mounts[2].dst_path, "/mnt/sandbox/PPSA01234_000/app0/addcont0") == 0);
 
     nullfs_mount_spec_t spec;
     assert(dlc_build_nullfs_spec(&ps5_plan.mounts[0], &spec) == 0);
@@ -126,9 +127,35 @@ static void test_overlay_routing_and_apply(void) {
     };
     assert(dlc_apply_overlay_plan_with_ops(&ps5, &ps5_plan, &ops) == 0);
     assert(ctx.mount_calls == 3);
-    assert(strcmp(ctx.ini_path, "/user/app/PPSA01234/dlc_emu.ini") == 0);
+    assert(strcmp(ctx.ini_path, "/mnt/sandbox/PPSA01234_000/app0/dlc_emu.ini") == 0);
     assert(strstr(ctx.ini_data, "[UP0001-PPSA01234_00-DLC0000000000001]") != NULL);
     assert(strstr(ctx.ini_data, "FPKG000000000001") == NULL);
+}
+
+static void test_ini_preset_loader(void) {
+    const char *preset_path = "/tmp/test_preset_dlc_emu.ini";
+    unlink(preset_path);
+    FILE *fp = fopen(preset_path, "wb");
+    assert(fp != NULL);
+    const char *ini_src =
+        "; User preset\n"
+        "[UP0001-PPSA01234_00-CONSUMABLE000001]\n"
+        "entitlement = CUSTOMCONS000001\n"
+        "type = PSCONS\n\n"
+        "[UP0001-PPSA01234_00-UNLOCKER00000002]\n"
+        "type=PSAL\n";
+    fwrite(ini_src, 1, strlen(ini_src), fp);
+    fclose(fp);
+
+    dlc_manifest_t m;
+    memset(&m, 0, sizeof(m));
+    snprintf(m.title_id, sizeof(m.title_id), "PPSA01234");
+    int loaded = dlc_load_ini_presets(preset_path, &m);
+    assert(loaded == 2);
+    assert(m.entries[0].is_consumable == true);
+    assert(strcmp(m.entries[0].entitlement_id, "CUSTOMCONS000001") == 0);
+    assert(m.entries[1].is_consumable == false);
+    unlink(preset_path);
 }
 
 static void test_debug_logger_file_and_rotation(void) {
@@ -172,7 +199,8 @@ static void test_debug_logger_file_and_rotation(void) {
 int main(void) {
     test_content_id_validation_and_scan();
     test_param_json_parser();
-    test_overlay_routing_and_apply();
+    test_overlay_routing_sandbox_and_apply();
+    test_ini_preset_loader();
     test_debug_logger_file_and_rotation();
     printf("test_layer2: all C unit tests passed\n");
     return 0;

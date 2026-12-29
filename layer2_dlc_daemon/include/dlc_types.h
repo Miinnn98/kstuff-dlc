@@ -22,7 +22,7 @@ typedef enum {
 
 typedef enum {
     DLC_ROUTE_NATIVE_KSTUFF = 0, /* Handled by Layer 1 (0 GB extra, no userland overlay) */
-    DLC_ROUTE_USERLAND_OVERLAY,  /* Handled by Layer 2 (nullfs /app0 + dlc_emu.sprx + dlc_emu.ini) */
+    DLC_ROUTE_USERLAND_OVERLAY,  /* Handled by Layer 2 (nullfs app0 + dlc_emu.sprx + dlc_emu.ini) */
 } dlc_route_t;
 
 typedef struct {
@@ -35,7 +35,8 @@ typedef struct {
 
 typedef struct {
     char title_id[DLC_TITLE_ID_LEN + 1];           /* e.g. PPSA01234 or CUSA01234 */
-    char game_root[DLC_PATH_MAX];                  /* Game base path or /app0 */
+    char sandbox_app0[DLC_PATH_MAX];               /* Live /mnt/sandbox/<tid>_000/app0 (or empty -> /app0) */
+    char game_root[DLC_PATH_MAX];                  /* Game base path or /app0 fallback */
     char fakelib_dir[DLC_PATH_MAX];                /* Existing backport fakelib dir if present */
     char dlc_emu_sprx_dir[DLC_PATH_MAX];           /* Dir holding the 3 dlc_emu .sprx */
     dlc_entry_t entries[DLC_MAX_ENTRIES];

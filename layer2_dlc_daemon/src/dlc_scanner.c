@@ -194,6 +194,13 @@ int dlc_scan_title_dirs(const char *title_id,
     }
 
     if (dlc_root && dlc_root[0] != '\0') {
+        char preset_ini[DLC_PATH_MAX];
+        if (snprintf(preset_ini, sizeof(preset_ini), "%.*s/dlc_emu.ini", DLC_PATH_MAX - 16, dlc_root) < (int)sizeof(preset_ini) &&
+            file_exists(preset_ini)) {
+            int loaded = dlc_load_ini_presets(preset_ini, manifest);
+            dlc_logf(DLC_LOG_DEBUG, "%s: loaded %d preset(s) from %s",
+                     manifest->title_id, loaded, preset_ini);
+        }
         scan_addcont_dirs(dlc_root, manifest);
     }
 

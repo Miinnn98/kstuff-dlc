@@ -48,10 +48,10 @@ kstuff-dlc.elf (launcher)
  │    └── Clean degradation on 14.20–14.42 if key hook does not reply (plaintext stays on)
  │
  └── Layer 2: layer2_dlc_daemon/ -> dlc_daemon.elf (Minimal Userland DLC/Overlay Daemon)
-      ├── Scans /user/app/<TITLE_ID>, /data/dlc, and USB DLC directories
-      ├── Parses param.json, checks eboot.bin SELF status, scans for 36-char Content IDs
-      ├── Builds FreeBSD nmount(nullfs) overlays into /app0 (fakelib + dlc_emu .sprx + addcont*)
-      ├── Atomically writes dlc_emu.ini (PSAL / PSCONS) via temp file + rename
+      ├── Watches /mnt/sandbox/<TITLE_ID>_000/app0 dynamically (re-applies on relaunch)
+      ├── Loads user dlc_emu.ini presets (PSCONS/PSAL) + scans eboot.bin & addcont*
+      ├── Builds FreeBSD nmount(nullfs) overlays into live sandbox app0 (fakelib + .sprx + addcont*)
+      ├── Atomically writes sandbox app0/dlc_emu.ini via temp file + rename
       └── Leaves PS4 titles (CUSA*) strictly on Layer 1 native kstuff mount paths
 ```
 
@@ -92,7 +92,7 @@ kstuff-dlc.elf (launcher)
 | **1. PS4 FPKG + DLC** | Launch a `CUSA*` title with installed PS4 DLC (`ac.pkg`). | Game & DLC unlock natively via Layer 1 (`kstuff-dlc.log` shows `PS4 title stays on Layer 1`). |
 | **2. PS5 Plaintext FPKG** | Launch a `PPRPLAIN-NOAUTH!` PS5 FPKG. | Boots and runs normally with 0 GB copied to SSD. |
 | **3. PS5 Encrypted FPKG / DLC + License Repair** | Install an AES-XTS encrypted FPKG DLC (`00..00`), including one installed prior to loading `kstuff`, and launch the base game. | DLC unlocks without extracting to SSD; `klog.txt` shows `A53 key hook for encrypted FPKGs verified`, `P2 keyed reserve` / `release`, and `license: added ...` (or `already present`). |
-| **4. Folder Dump / Unlocker** | Launch a `PPSA*` dump with `/data/dlc/<TITLE_ID>/addcont*` (or USB) or embedded Content IDs. | `kstuff-dlc.log` shows `3/3 dlc_emu modules found`, `nmount(... -> /app0/..., ro=1) ok`, `wrote .../dlc_emu.ini`, and DLC appears in-game. |
+| **4. Folder Dump / Unlocker** | Launch a `PPSA*` dump with `/data/dlc/<TITLE_ID>/addcont*` (or USB) or embedded Content IDs. | `kstuff-dlc.log` shows `3/3 dlc_emu modules found`, `nmount(... -> /mnt/sandbox/.../app0/..., ro=1) ok`, `wrote .../dlc_emu.ini`, and DLC appears in-game. |
 | **5. Rest Mode Stress** | Suspend the PS5 to Rest Mode while a game is open, wait 15 seconds, wake the console, and test another FPKG/DLC launch. | No kernel panic on suspend/wake; FPKGs & DLCs continue working (`klog.txt` must not show `rest mode is off` or `CRITICAL`). |
 
 ### After Testing: Collect & Send Logs

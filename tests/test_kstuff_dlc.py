@@ -1,4 +1,4 @@
-"""Host unit & structural tests for kstuff-dlc (Layer 1 + Layer 2 + Launcher + Debug Logs)."""
+"""Host unit & structural tests for kstuff-dlc (Layer 1 + Layer 2 + Firmware 14.00-14.42)."""
 
 import os
 import re
@@ -10,6 +10,7 @@ sys.path.insert(0, os.path.join(REPO_ROOT, "scripts"))
 import analyze_logs  # noqa: E402
 
 CONTENT_ID_RE = re.compile(r"^[A-Z]{2}[0-9]{4}-[A-Z]{4}[0-9]{5}_[0-9]{2}-[A-Z0-9_-]{16}$")
+SUPPORTED_14XX = ["1400", "1410", "1420", "1422", "1423", "1440", "1442"]
 
 
 def route_for_format(fmt: str) -> str:
@@ -61,7 +62,26 @@ class TestKstuffDlc(unittest.TestCase):
             full = os.path.join(REPO_ROOT, rel)
             self.assertTrue(os.path.isfile(full), f"Missing {rel}")
 
-    def test_layer1_clean_degradation_invariants(self):
+    def test_14xx_firmware_coverage_complete(self):
+        offsets_c = open(os.path.join(REPO_ROOT, "layer1_kstuff/src/core/offsets.c"), encoding="utf-8").read()
+        core_main = open(os.path.join(REPO_ROOT, "layer1_kstuff/src/core/core_main.c"), encoding="utf-8").read()
+        keytab_h = open(os.path.join(REPO_ROOT, "layer1_kstuff/include/fpkg-keytab.h"), encoding="utf-8").read()
+        fw_profile_h = open(os.path.join(REPO_ROOT, "layer1_kstuff/include/fpkg-firmware-profile.h"), encoding="utf-8").read()
+        fpkg_profiles = open(os.path.join(REPO_ROOT, "layer1_kstuff/src/fpkg/fpkg_profiles.inc"), encoding="utf-8").read()
+        msgbuf_profiles = open(os.path.join(REPO_ROOT, "layer1_kstuff/src/fpkg/fpkg_msgbuf_profiles.inc"), encoding="utf-8").read()
+
+        for fw in SUPPORTED_14XX:
+            fw_under = f"{fw[:2]}_{fw[2:]}"
+            self.assertTrue(os.path.isfile(os.path.join(REPO_ROOT, f"layer1_kstuff/src/core/offsets/{fw_under}.h")))
+            self.assertTrue(os.path.isfile(os.path.join(REPO_ROOT, f"layer1_kstuff/src/core/shellcore_patches/{fw_under}.h")))
+            self.assertIn(f"case 0x{fw}:", offsets_c)
+            self.assertIn(f"FW({fw});", core_main)
+            self.assertIn(f"0x{fw}", keytab_h)
+            self.assertIn(f"0x{fw}U", fw_profile_h)
+            self.assertIn(f"0x{fw}0000U", fpkg_profiles)
+            self.assertIn(f"0x{fw}0000U", msgbuf_profiles)
+
+    def test_layer1_clean_degradation_and_p2_invariants(self):
         fpkg_patch = os.path.join(REPO_ROOT, "layer1_kstuff/src/fpkg/fpkg_patch.c")
         with open(fpkg_patch, "r", encoding="utf-8") as fp:
             src = fp.read()
@@ -72,6 +92,14 @@ class TestKstuffDlc(unittest.TestCase):
             sa = fp.read()
         self.assertIn("SHARED_FPKG_CLEANUP_SLOTS", sa)
         self.assertIn("0xdeabc0ffee000000ull", sa)
+
+    def test_layer2_sandbox_and_sigpipe_invariants(self):
+        main_c = open(os.path.join(REPO_ROOT, "layer2_dlc_daemon/src/main.c"), encoding="utf-8").read()
+        launcher_c = open(os.path.join(REPO_ROOT, "launcher/main.c"), encoding="utf-8").read()
+        self.assertIn("/mnt/sandbox", main_c)
+        self.assertIn("prune_closed_sandboxes", main_c)
+        self.assertIn("signal(SIGPIPE, SIG_IGN)", main_c)
+        self.assertIn("signal(SIGPIPE, SIG_IGN)", launcher_c)
 
     def test_content_id_pattern(self):
         self.assertRegex("UP0001-PPSA01234_00-DLC0000000000001", CONTENT_ID_RE)
@@ -92,10 +120,10 @@ class TestKstuffDlc(unittest.TestCase):
             "kstuff-ng: license: UP0001-PPSA01234_00-DLC0000000000001 skipped (/user/addcont/PPSA01234/ac.pkg): non-default passcode or unreadable RIF",
             "P2 keyed reserve slot=0 td=fffff80012345678",
             "P2 keyed release slots=0x1",
-            "[+0000240ms][dlc_daemon][DEBUG] PPSA01234: scanned /user/app/PPSA01234/eboot.bin (encrypted_self=1) -> 0 Content ID(s)",
-            "[+0000250ms][dlc_daemon][DEBUG] nmount(/data/dlc/PPSA01234/addcont0 -> /app0/addcont0, ro=1) ok",
-            "[+0000260ms][dlc_daemon][INFO] applied overlay for PPSA01234 (2 entries, 3 mounts)",
-            "[+0000400ms][dlc_daemon][ERROR] nmount(/bad -> /app0/bad) failed (errno=2: No such file or directory)",
+            "[+0000240ms][dlc_daemon][DEBUG] PPSA01234: scanned /mnt/sandbox/PPSA01234_000/app0/eboot.bin (encrypted_self=1) -> 0 Content ID(s)",
+            "[+0000250ms][dlc_daemon][DEBUG] nmount(/data/dlc/PPSA01234/addcont0 -> /mnt/sandbox/PPSA01234_000/app0/addcont0, ro=1) ok",
+            "[+0000260ms][dlc_daemon][INFO] applied overlay for PPSA01234 in /mnt/sandbox/PPSA01234_000/app0 (2 entries, 3 mounts)",
+            "[+0000400ms][dlc_daemon][ERROR] nmount(/bad -> /mnt/sandbox/PPSA01234_000/app0/bad) failed (errno=2: No such file or directory)",
         ]
         s = analyze_logs.summarize_lines(sample)
         self.assertEqual(s["firmware"], ["0x14400000"])

@@ -1,8 +1,10 @@
-// layer2_dlc_daemon/src/ini_gen.c — dlc_emu.ini generator and deduplicator
+// layer2_dlc_daemon/src/ini_gen.c — dlc_emu.ini generator, deduplicator & preset loader
 
 #include "ini_gen.h"
+#include "entitlement_scan.h"
 #include "overlay_plan.h"
 
+#include <ctype.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -25,6 +27,90 @@ int dlc_manifest_add_entry(dlc_manifest_t *manifest, const dlc_entry_t *entry) {
     manifest->entries[manifest->count] = *entry;
     manifest->count++;
     return 0;
+}
+
+static void trim_line(char *s) {
+    size_t len = strlen(s);
+    while (len > 0 && (s[len - 1] == '\n' || s[len - 1] == '\r' || isspace((unsigned char)s[len - 1]))) {
+        s[--len] = '\0';
+    }
+    char *start = s;
+    while (*start && isspace((unsigned char)*start)) {
+        start++;
+    }
+    if (start != s) {
+        memmove(s, start, strlen(start) + 1);
+    }
+}
+
+int dlc_load_ini_presets(const char *ini_path, dlc_manifest_t *manifest) {
+    if (!ini_path || !manifest) {
+        return -1;
+    }
+    FILE *fp = fopen(ini_path, "rb");
+    if (!fp) {
+        return -1;
+    }
+
+    char line[768];
+    dlc_entry_t cur;
+    bool have_cur = false;
+    int added = 0;
+    memset(&cur, 0, sizeof(cur));
+
+    while (fgets(line, sizeof(line), fp) != NULL) {
+        trim_line(line);
+        if (line[0] == '\0' || line[0] == ';' || line[0] == '#') {
+            continue;
+        }
+        if (line[0] == '[') {
+            if (have_cur && dlc_manifest_add_entry(manifest, &cur) == 0) {
+                added++;
+            }
+            memset(&cur, 0, sizeof(cur));
+            have_cur = false;
+            char *end = strchr(line + 1, ']');
+            if (!end) {
+                continue;
+            }
+            *end = '\0';
+            if (strlen(line + 1) == DLC_CONTENT_ID_LEN && dlc_is_valid_content_id(line + 1)) {
+                memcpy(cur.content_id, line + 1, DLC_CONTENT_ID_LEN);
+                cur.content_id[DLC_CONTENT_ID_LEN] = '\0';
+                memcpy(cur.entitlement_id, cur.content_id + 20, DLC_ENTITLEMENT_LEN);
+                cur.entitlement_id[DLC_ENTITLEMENT_LEN] = '\0';
+                cur.format = DLC_FMT_ENTITLEMENT_ONLY;
+                have_cur = true;
+            }
+            continue;
+        }
+        if (!have_cur) {
+            continue;
+        }
+        char *eq = strchr(line, '=');
+        if (!eq) {
+            continue;
+        }
+        *eq = '\0';
+        char *val = eq + 1;
+        trim_line(line);
+        trim_line(val);
+        if (strcmp(line, "entitlement") == 0 && val[0] != '\0') {
+            snprintf(cur.entitlement_id, sizeof(cur.entitlement_id), "%.16s", val);
+        } else if (strcmp(line, "type") == 0) {
+            cur.is_consumable = (strcmp(val, "PSCONS") == 0);
+        } else if (strcmp(line, "path") == 0 && val[0] != '\0') {
+            snprintf(cur.mount_dir, sizeof(cur.mount_dir), "%.*s", DLC_PATH_MAX - 1, val);
+            cur.format = DLC_FMT_FOLDER_OVERLAY;
+        }
+    }
+
+    if (have_cur && dlc_manifest_add_entry(manifest, &cur) == 0) {
+        added++;
+    }
+
+    fclose(fp);
+    return added;
 }
 
 static int append_fmt(char *buf, size_t cap, size_t *pos, const char *fmt, ...) {
