@@ -1,0 +1,67 @@
+name: Bug Report & Test Log
+description: Report a failure, kernel panic, or DLC issue with kstuff-dlc debug logs
+title: "[Bug]: "
+labels: [bug]
+body:
+  - type: dropdown
+    id: firmware
+    attributes:
+      label: PS5 Firmware
+      options:
+        - "14.00"
+        - "14.03"
+        - "14.20"
+        - "14.22"
+        - "14.23"
+        - "14.40"
+        - "14.42"
+        - "Other"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: build
+    attributes:
+      label: Payload Build Used
+      options:
+        - "kstuff-dlc-debug.elf (release CI debug build)"
+        - "kstuff-dlc.elf + /data/kstuff-dlc.debug marker"
+        - "Self-built from source"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: format
+    attributes:
+      label: DLC / Title Format Tested
+      options:
+        - "PS4 FPKG + PS4 DLC (CUSA*)"
+        - "PS5 Plaintext FPKG (PPRPLAIN-NOAUTH!)"
+        - "PS5 Encrypted FPKG (AES-XTS, passcode 00..00)"
+        - "Folder Dump / .ffpkg / .exfat"
+        - "Entitlement Unlocker (PSAL / PSCONS)"
+        - "Rest Mode (Suspend / Resume)"
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce & Title ID
+      description: Include the Title ID (e.g., PPSA01234) and exact steps.
+      placeholder: |
+        1. Sent kstuff-dlc-debug.elf via elfldr (9021)
+        2. Launched PPSA...
+        3. Expected DLC unlocked / Observed error...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log Summary & Files
+      description: |
+        Run `python scripts/analyze_logs.py kstuff-dlc.log kstuff_p3.log klog.txt` and paste the output below,
+        or drag-and-drop `/data/kstuff-dlc.log`, `/data/kstuff_p3.log`, and your `klog` capture directly into this box.
+    validations:
+      required: true

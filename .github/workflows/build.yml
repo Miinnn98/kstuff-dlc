@@ -23,6 +23,7 @@ jobs:
         run: |
           gcc -O2 -Wall -Wextra -Werror -Ilayer2_dlc_daemon/include \
             tests/test_layer2.c \
+            layer2_dlc_daemon/src/dlc_log.c \
             layer2_dlc_daemon/src/ini_gen.c \
             layer2_dlc_daemon/src/entitlement_scan.c \
             layer2_dlc_daemon/src/overlay_plan.c \
@@ -31,7 +32,7 @@ jobs:
             layer2_dlc_daemon/src/shellcore_hook.c \
             -o /tmp/test_layer2
           /tmp/test_layer2
-      - name: Run Python layout & invariant tests
+      - name: Run Python layout, invariant & log analyzer tests
         run: python -m unittest discover -s tests -v
 
   build-ps5:
@@ -83,20 +84,25 @@ jobs:
           test -f layer1_kstuff/module/BearSSL/src/ssl/ssl_engine.c
           test -f layer1_kstuff/module/isa-l_crypto/include/isa-l_crypto/aes_xts.h
 
-      - name: Build Layer 1, Layer 2, and unified kstuff-dlc.elf
+      - name: Build Release & Debug Payloads
         run: |
-          make PS5_PAYLOAD_SDK="$PS5_PAYLOAD_SDK" KSTUFF_OBS=0 -j"$(nproc)"
+          mkdir -p dist
+          make PS5_PAYLOAD_SDK="$PS5_PAYLOAD_SDK" DLC_DEBUG=0 KSTUFF_OBS=0 KSTUFF_P3_FILE_LOG=0 -j"$(nproc)"
           test -s layer1_kstuff/kstuff.elf
           test -s layer2_dlc_daemon/build/dlc_daemon.elf
           test -s launcher/build/kstuff-dlc.elf
-          readelf -h layer1_kstuff/kstuff.elf | grep -q 'ELF64'
-          readelf -h layer2_dlc_daemon/build/dlc_daemon.elf | grep -q 'ELF64'
-          readelf -h launcher/build/kstuff-dlc.elf | grep -q 'ELF64'
-          mkdir -p dist
           cp launcher/build/kstuff-dlc.elf dist/kstuff-dlc.elf
           cp layer1_kstuff/kstuff.elf dist/kstuff.elf
           cp layer2_dlc_daemon/build/dlc_daemon.elf dist/dlc_daemon.elf
-          (cd dist && sha256sum kstuff-dlc.elf kstuff.elf dlc_daemon.elf > SHA256SUMS.txt)
+
+          make debug PS5_PAYLOAD_SDK="$PS5_PAYLOAD_SDK" -j"$(nproc)"
+          test -s launcher/build/kstuff-dlc-debug.elf
+          cp launcher/build/kstuff-dlc-debug.elf dist/kstuff-dlc-debug.elf
+
+          for f in dist/*.elf; do
+            readelf -h "$f" | grep -q 'ELF64'
+          done
+          (cd dist && sha256sum kstuff-dlc.elf kstuff-dlc-debug.elf kstuff.elf dlc_daemon.elf > SHA256SUMS.txt)
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
@@ -110,6 +116,7 @@ jobs:
         with:
           files: |
             dist/kstuff-dlc.elf
+            dist/kstuff-dlc-debug.elf
             dist/kstuff.elf
             dist/dlc_daemon.elf
             dist/SHA256SUMS.txt

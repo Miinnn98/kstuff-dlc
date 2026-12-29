@@ -3,17 +3,19 @@
 PS5_PAYLOAD_SDK ?= /opt/ps5-payload-sdk
 include $(PS5_PAYLOAD_SDK)/toolchain/prospero.mk
 
-TARGET := build/dlc_daemon.elf
-SRCS   := src/main.c \
-          src/ini_gen.c \
-          src/entitlement_scan.c \
-          src/overlay_plan.c \
-          src/param_json.c \
-          src/dlc_scanner.c \
-          src/shellcore_hook.c
+DLC_DEBUG ?= 0
+TARGET    := build/dlc_daemon.elf
+SRCS      := src/main.c \
+             src/dlc_log.c \
+             src/ini_gen.c \
+             src/entitlement_scan.c \
+             src/overlay_plan.c \
+             src/param_json.c \
+             src/dlc_scanner.c \
+             src/shellcore_hook.c
 
 OBJS   := $(patsubst src/%.c,build/%.o,$(SRCS))
-CFLAGS := -O2 -Wall -Wextra -Werror -Iinclude
+CFLAGS := -O2 -Wall -Wextra -Werror -Iinclude -DDLC_DEBUG=$(DLC_DEBUG)
 
 .PHONY: all clean
 

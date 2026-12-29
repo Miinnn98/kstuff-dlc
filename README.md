@@ -22,6 +22,7 @@
   <a href="https://github.com/Miinnn98/kstuff-dlc/releases/latest"><strong>Download Release</strong></a> &nbsp;·&nbsp;
   <a href="#architecture">Architecture</a> &nbsp;·&nbsp;
   <a href="#format-support-matrix">Format Matrix</a> &nbsp;·&nbsp;
+  <a href="#debug-mode--collecting-test-logs">Debug &amp; Logs</a> &nbsp;·&nbsp;
   <a href="GUIDE.md">Testing Guide</a> &nbsp;·&nbsp;
   <a href="#building-from-source">Build</a>
 </p>
@@ -30,7 +31,7 @@
 
 **kstuff-dlc** is a full-source **GPL-3.0** project combining hardened native **kstuff** (Layer 1) and a lightweight, zero-bloat **universal DLC & overlay micro-daemon** (Layer 2) into a single ELF (`kstuff-dlc.elf`) for PlayStation 5 firmwares **14.00–14.42**.
 
-Every binary shipped in releases (`kstuff-dlc.elf`, `kstuff.elf`, `dlc_daemon.elf`) is compiled directly from source in CI with zero closed binaries.
+Every release ships both **`kstuff-dlc.elf`** (standard release) and **`kstuff-dlc-debug.elf`** (full diagnostic logging for testers), compiled directly from source in CI.
 
 ## Architecture
 
@@ -66,7 +67,7 @@ kstuff-dlc.elf (launcher)
 
 ## Quick Start
 
-1. Download **`kstuff-dlc.elf`** and **`SHA256SUMS.txt`** from the [latest release](https://github.com/Miinnn98/kstuff-dlc/releases/latest).
+1. Download **`kstuff-dlc.elf`** (or **`kstuff-dlc-debug.elf`** when testing/reporting bugs) and **`SHA256SUMS.txt`** from the [latest release](https://github.com/Miinnn98/kstuff-dlc/releases/latest).
 2. Verify the checksum:
    ```bash
    sha256sum -c SHA256SUMS.txt --ignore-missing
@@ -77,22 +78,41 @@ kstuff-dlc.elf (launcher)
    socat -t 99999999 - TCP:<PS5_IP>:9021 < kstuff-dlc.elf
    ```
 
-For the full walkthrough (Layer 2 `.sprx` staging, `addcont*` folders, Rest Mode checks, and troubleshooting), see **[GUIDE.md](GUIDE.md)**.
+For the full walkthrough, see **[GUIDE.md](GUIDE.md)**.
+
+## Debug Mode & Collecting Test Logs
+
+If you are testing a build or hit an error, use **Debug Mode** so both layers record detailed diagnostics:
+
+1. **Option A (Recommended):** Send **`kstuff-dlc-debug.elf`** instead of `kstuff-dlc.elf`.
+   - Layer 1 enables `KSTUFF_OBS=1` + `KSTUFF_P3_FILE_LOG=1` and writes kernel/UELF/FPKG/FSELF traces to **`/data/kstuff_p3.log`**.
+   - Launcher & Layer 2 enable `DLC_DEBUG=1` and write rotating timestamped logs (512 KB cap) to **`/data/kstuff-dlc.log`**.
+2. **Option B (Runtime toggle on release ELF):** Create an empty marker file `/data/kstuff-dlc.debug` via FTP before sending `kstuff-dlc.elf` to enable `/data/kstuff-dlc.log` without switching ELFs.
+3. *(Optional)* Capture live `klog` output from your PC before reproducing the issue:
+   ```bash
+   nc <PS5_IP> 3232 > klog.txt
+   ```
+4. Pull **`/data/kstuff-dlc.log`** and **`/data/kstuff_p3.log`** via FTP after testing, summarize them locally (optional):
+   ```bash
+   python scripts/analyze_logs.py kstuff-dlc.log kstuff_p3.log klog.txt
+   ```
+5. Open a **[Bug Report](https://github.com/Miinnn98/kstuff-dlc/issues/new?template=bug_report.yml)** and attach the log files or paste the `analyze_logs.py` summary.
 
 ## Repository Layout
 
 ```text
 kstuff-dlc/
-├── .github/workflows/build.yml   # CI: C & Python host tests + full-source PS5 build + Releases
-├── layer1_kstuff/                # Full GPL-3.0 Layer 1 kstuff source + BearSSL/isa-l_crypto submodules
-├── layer2_dlc_daemon/            # Minimal userland DLC/overlay daemon
-│   ├── include/                  # dlc_types.h, ini_gen.h, entitlement_scan.h, overlay_plan.h, param_json.h, dlc_scanner.h, shellcore_hook.h
-│   └── src/                      # main.c, ini_gen.c, entitlement_scan.c, overlay_plan.c, param_json.c, dlc_scanner.c, shellcore_hook.c
-├── launcher/                     # Multi-ELF launcher embedding layer1 kstuff.elf + layer2 dlc_daemon.elf
-├── tests/                        # C host unit tests (test_layer2.c) + Python invariant tests
-├── GUIDE.md                      # Step-by-step build & PS5 testing guide
+├── .github/
+│   ├── ISSUE_TEMPLATE/bug_report.yml  # Structured tester bug report template
+│   └── workflows/build.yml            # CI: C & Python tests + Release & Debug ELF builds
+├── layer1_kstuff/                     # Full GPL-3.0 Layer 1 kstuff source + BearSSL/isa-l_crypto
+├── layer2_dlc_daemon/                 # Minimal userland DLC/overlay daemon + rotating debug logger
+├── launcher/                          # Multi-ELF launcher embedding Layer 1 + Layer 2
+├── scripts/analyze_logs.py            # Log triage summary tool for bug reports
+├── tests/                             # C host unit tests (test_layer2.c) + Python tests
+├── GUIDE.md                           # Step-by-step build, testing & log collection guide
 ├── Makefile
-└── LICENSE                       # GPL-3.0
+└── LICENSE                            # GPL-3.0
 ```
 
 ## Building from Source
@@ -103,15 +123,20 @@ Requires Linux/WSL2 with `nasm`, `yasm`, `clang-18`, `lld-18`, and the [PS5 Payl
 git clone --recursive https://github.com/Miinnn98/kstuff-dlc.git
 cd kstuff-dlc
 export PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk
+
+# Release ELF (launcher/build/kstuff-dlc.elf)
 make -j"$(nproc)"
+
+# Debug ELF (launcher/build/kstuff-dlc-debug.elf)
+make debug -j"$(nproc)"
 ```
 
 ### Host Unit Tests
 
 ```bash
 python -m unittest discover -s tests -v
-# And on Linux/WSL with gcc:
-gcc -O2 -Wall -Wextra -Werror -Ilayer2_dlc_daemon/include tests/test_layer2.c layer2_dlc_daemon/src/ini_gen.c layer2_dlc_daemon/src/entitlement_scan.c layer2_dlc_daemon/src/overlay_plan.c layer2_dlc_daemon/src/param_json.c layer2_dlc_daemon/src/dlc_scanner.c layer2_dlc_daemon/src/shellcore_hook.c -o /tmp/test_layer2 && /tmp/test_layer2
+gcc -O2 -Wall -Wextra -Werror -Ilayer2_dlc_daemon/include \
+  tests/test_layer2.c layer2_dlc_daemon/src/*.c -o /tmp/test_layer2 && /tmp/test_layer2
 ```
 
 ## License & Credits

@@ -1,5 +1,6 @@
-// tests/test_layer2.c — Real C unit tests for Layer 2 modules
+// tests/test_layer2.c — Real C unit tests for Layer 2 modules + debug logger
 
+#include "dlc_log.h"
 #include "dlc_scanner.h"
 #include "dlc_types.h"
 #include "entitlement_scan.h"
@@ -11,6 +12,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 typedef struct {
     int mount_calls;
@@ -129,10 +131,49 @@ static void test_overlay_routing_and_apply(void) {
     assert(strstr(ctx.ini_data, "FPKG000000000001") == NULL);
 }
 
+static void test_debug_logger_file_and_rotation(void) {
+    const char *marker = "/tmp/test_kstuff_dlc.debug";
+    const char *log_path = "/tmp/test_kstuff_dlc.log";
+    const char *rot_path = "/tmp/test_kstuff_dlc.log.1";
+    unlink(marker);
+    unlink(log_path);
+    unlink(rot_path);
+
+    FILE *mfp = fopen(marker, "wb");
+    assert(mfp != NULL);
+    fclose(mfp);
+
+    dlc_log_init("test_tag", log_path, marker);
+    assert(dlc_log_is_debug());
+    dlc_log_set_max_bytes(256);
+
+    for (int i = 0; i < 10; i++) {
+        dlc_logf(DLC_LOG_DEBUG, "debug rotation line %d padding padding padding padding", i);
+    }
+
+    FILE *lfp = fopen(log_path, "rb");
+    assert(lfp != NULL);
+    char buf[512] = {0};
+    size_t n = fread(buf, 1, sizeof(buf) - 1, lfp);
+    fclose(lfp);
+    assert(n > 0);
+    assert(strstr(buf, "[test_tag][DEBUG]") != NULL);
+
+    FILE *rfp = fopen(rot_path, "rb");
+    assert(rfp != NULL);
+    fclose(rfp);
+
+    dlc_log_shutdown();
+    unlink(marker);
+    unlink(log_path);
+    unlink(rot_path);
+}
+
 int main(void) {
     test_content_id_validation_and_scan();
     test_param_json_parser();
     test_overlay_routing_and_apply();
+    test_debug_logger_file_and_rotation();
     printf("test_layer2: all C unit tests passed\n");
     return 0;
 }

@@ -1,6 +1,7 @@
 // layer2_dlc_daemon/src/dlc_scanner.c — Title & DLC filesystem scanner
 
 #include "dlc_scanner.h"
+#include "dlc_log.h"
 #include "entitlement_scan.h"
 #include "ini_gen.h"
 
@@ -100,7 +101,10 @@ static void scan_addcont_dirs(const char *dlc_root, dlc_manifest_t *manifest) {
         snprintf(entry.mount_dir, sizeof(entry.mount_dir), "%s", sub_path);
         entry.format = DLC_FMT_FOLDER_OVERLAY;
         entry.is_consumable = false;
-        (void)dlc_manifest_add_entry(manifest, &entry);
+        if (dlc_manifest_add_entry(manifest, &entry) == 0) {
+            dlc_logf(DLC_LOG_DEBUG, "%s: addcont folder -> %s (%s)",
+                     manifest->title_id, entry.content_id, sub_path);
+        }
     }
 
     closedir(d);
@@ -129,12 +133,16 @@ int dlc_scan_title_dirs(const char *title_id,
         if (snprintf(fakelib, sizeof(fakelib), "%s/fakelib", app_root) < (int)sizeof(fakelib) &&
             dir_exists(fakelib)) {
             snprintf(manifest->fakelib_dir, sizeof(manifest->fakelib_dir), "%s", fakelib);
+            dlc_logf(DLC_LOG_DEBUG, "%s: preserved backport fakelib %s",
+                     manifest->title_id, manifest->fakelib_dir);
         }
 
         char eboot[DLC_PATH_MAX];
         if (snprintf(eboot, sizeof(eboot), "%s/eboot.bin", app_root) < (int)sizeof(eboot) &&
             file_exists(eboot)) {
-            (void)dlc_scan_file_for_ids(eboot, manifest);
+            int found = dlc_scan_file_for_ids(eboot, manifest);
+            dlc_logf(DLC_LOG_DEBUG, "%s: scanned %s -> %d Content ID(s)",
+                     manifest->title_id, eboot, found);
         }
     }
 

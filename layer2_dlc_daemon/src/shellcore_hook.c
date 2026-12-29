@@ -1,6 +1,7 @@
 // layer2_dlc_daemon/src/shellcore_hook.c — nullfs mount & atomic dlc_emu.ini writer
 
 #include "shellcore_hook.h"
+#include "dlc_log.h"
 #include "ini_gen.h"
 
 #include <errno.h>
@@ -63,13 +64,15 @@ static int default_mount_nullfs(const char *src_path, const char *dst_path, bool
     }
     int flags = read_only ? MNT_RDONLY : 0;
     if (nmount(iov, (u_int)idx, flags) < 0) {
-        printf("[dlc_daemon] nmount(%s -> %s) failed: errno=%d\n", src_path, dst_path, errno);
+        dlc_logf(DLC_LOG_ERROR, "nmount(%s -> %s) failed (errno=%d: %s)",
+                 src_path, dst_path, errno, strerror(errno));
         return -1;
     }
+    dlc_logf(DLC_LOG_DEBUG, "nmount(%s -> %s, ro=%d) ok", src_path, dst_path, (int)read_only);
     return 0;
 #else
-    printf("[dlc_daemon] nullfs mount (host stub): %s -> %s (ro=%d)\n",
-           src_path, dst_path, (int)read_only);
+    dlc_logf(DLC_LOG_DEBUG, "nullfs mount (host stub): %s -> %s (ro=%d)",
+             src_path, dst_path, (int)read_only);
     return 0;
 #endif
 }
@@ -137,8 +140,11 @@ int dlc_apply_overlay_plan_with_ops(const dlc_manifest_t *manifest,
             return -1;
         }
         if (write_fn(ini_path, ini_buf, (size_t)bytes, ctx) != 0) {
+            dlc_logf(DLC_LOG_ERROR, "failed writing %s (%d bytes, errno=%d: %s)",
+                     ini_path, bytes, errno, strerror(errno));
             return -1;
         }
+        dlc_logf(DLC_LOG_DEBUG, "wrote %s (%d bytes)", ini_path, bytes);
     }
 
     return 0;

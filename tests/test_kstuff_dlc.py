@@ -1,10 +1,14 @@
-"""Host unit & structural tests for kstuff-dlc (Layer 1 + Layer 2 + Launcher)."""
+"""Host unit & structural tests for kstuff-dlc (Layer 1 + Layer 2 + Launcher + Debug Logs)."""
 
 import os
 import re
+import sys
 import unittest
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(REPO_ROOT, "scripts"))
+import analyze_logs  # noqa: E402
+
 CONTENT_ID_RE = re.compile(r"^[A-Z]{2}[0-9]{4}-[A-Z]{4}[0-9]{5}_[0-9]{2}-[A-Z0-9_-]{16}$")
 
 
@@ -23,6 +27,8 @@ class TestKstuffDlc(unittest.TestCase):
             "GUIDE.md",
             "LICENSE",
             ".gitmodules",
+            ".github/ISSUE_TEMPLATE/bug_report.yml",
+            "scripts/analyze_logs.py",
             "launcher/Makefile",
             "launcher/main.c",
             "launcher/payloads.S",
@@ -33,6 +39,7 @@ class TestKstuffDlc(unittest.TestCase):
             "layer1_kstuff/src/fpkg/fpkg_patch.c",
             "layer1_kstuff/src/uelf/fpkg_keyed.c",
             "layer2_dlc_daemon/Makefile",
+            "layer2_dlc_daemon/include/dlc_log.h",
             "layer2_dlc_daemon/include/dlc_types.h",
             "layer2_dlc_daemon/include/ini_gen.h",
             "layer2_dlc_daemon/include/entitlement_scan.h",
@@ -41,6 +48,7 @@ class TestKstuffDlc(unittest.TestCase):
             "layer2_dlc_daemon/include/dlc_scanner.h",
             "layer2_dlc_daemon/include/shellcore_hook.h",
             "layer2_dlc_daemon/src/main.c",
+            "layer2_dlc_daemon/src/dlc_log.c",
             "layer2_dlc_daemon/src/ini_gen.c",
             "layer2_dlc_daemon/src/entitlement_scan.c",
             "layer2_dlc_daemon/src/overlay_plan.c",
@@ -75,6 +83,24 @@ class TestKstuffDlc(unittest.TestCase):
         self.assertEqual(route_for_format("PS5_FPKG_AES_XTS"), "NATIVE_KSTUFF")
         self.assertEqual(route_for_format("FOLDER_OVERLAY"), "USERLAND_OVERLAY")
         self.assertEqual(route_for_format("ENTITLEMENT_ONLY"), "USERLAND_OVERLAY")
+
+    def test_log_analyzer_extracts_firmware_errors_and_mounts(self):
+        sample = [
+            "[+0000100ms][dlc_daemon][INFO] Layer 2 active fw=0x14400000 (debug=1, file_log=1)",
+            "kstuff-ng: fpkg: A53 key hook for encrypted FPKGs verified",
+            "kstuff-ng: license: 3 added",
+            "[+0000250ms][dlc_daemon][DEBUG] nmount(/data/dlc/PPSA01234/addcont0 -> /app0/addcont0, ro=1) ok",
+            "[+0000260ms][dlc_daemon][INFO] applied overlay for PPSA01234 (2 entries, 3 mounts)",
+            "[+0000400ms][dlc_daemon][ERROR] nmount(/bad -> /app0/bad) failed (errno=2: No such file or directory)",
+        ]
+        s = analyze_logs.summarize_lines(sample)
+        self.assertEqual(s["firmware"], ["0x14400000"])
+        self.assertEqual(len(s["errors"]), 1)
+        self.assertEqual(len(s["layer2_mounts"]), 2)
+        self.assertEqual(len(s["layer1_licenses"]), 1)
+        md = analyze_logs.format_markdown(s, ["kstuff-dlc.log"])
+        self.assertIn("0x14400000", md)
+        self.assertIn("errno=2", md)
 
 
 if __name__ == "__main__":
