@@ -8,6 +8,8 @@ SRCS   := src/main.c \
           src/ini_gen.c \
           src/entitlement_scan.c \
           src/overlay_plan.c \
+          src/param_json.c \
+          src/dlc_scanner.c \
           src/shellcore_hook.c
 
 OBJS   := $(patsubst src/%.c,build/%.o,$(SRCS))

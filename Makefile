@@ -2,22 +2,25 @@
 # Requires PS5 Payload SDK (PS5_PAYLOAD_SDK) on Linux/WSL.
 
 PS5_PAYLOAD_SDK ?= /opt/ps5-payload-sdk
+KSTUFF_OBS      ?= 0
 
-SUBDIRS := layer2_dlc_daemon launcher
+.PHONY: all clean test layer1_kstuff layer2_dlc_daemon launcher
 
-.PHONY: all clean test $(SUBDIRS)
+all: launcher
 
-all: $(SUBDIRS)
+layer1_kstuff:
+	$(MAKE) -C layer1_kstuff PS5_PAYLOAD_SDK=$(PS5_PAYLOAD_SDK) KSTUFF_OBS=$(KSTUFF_OBS)
 
 layer2_dlc_daemon:
 	$(MAKE) -C layer2_dlc_daemon PS5_PAYLOAD_SDK=$(PS5_PAYLOAD_SDK)
 
-launcher: layer2_dlc_daemon
+launcher: layer1_kstuff layer2_dlc_daemon
 	$(MAKE) -C launcher PS5_PAYLOAD_SDK=$(PS5_PAYLOAD_SDK)
 
 test:
 	python -m unittest discover -s tests -v
 
 clean:
+	$(MAKE) -C layer1_kstuff clean
 	$(MAKE) -C layer2_dlc_daemon clean
 	$(MAKE) -C launcher clean

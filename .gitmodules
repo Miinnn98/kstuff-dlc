@@ -1,0 +1,6 @@
+[submodule "layer1_kstuff/module/BearSSL"]
+	path = layer1_kstuff/module/BearSSL
+	url = https://www.bearssl.org/git/BearSSL
+[submodule "layer1_kstuff/module/isa-l_crypto"]
+	path = layer1_kstuff/module/isa-l_crypto
+	url = https://github.com/intel/isa-l_crypto.git

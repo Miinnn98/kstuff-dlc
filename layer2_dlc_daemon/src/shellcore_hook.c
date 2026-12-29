@@ -1,44 +1,149 @@
-// layer2_dlc_daemon/src/shellcore_hook.c — Minimal SceShellCore launch hook & nullfs mount
+// layer2_dlc_daemon/src/shellcore_hook.c — nullfs mount & atomic dlc_emu.ini writer
 
-#include "overlay_plan.h"
+#include "shellcore_hook.h"
 #include "ini_gen.h"
 
+#include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
-#include <sys/mount.h>
 #include <unistd.h>
 
-/*
- * Apply an overlay_plan_t inside the launched title sandbox.
- * On PS5 14.00-14.42, nullfs mounts are issued per-mount entry; PS4 titles
- * return early with mount_count == 0 so native kstuff paths stay untouched.
- */
-int dlc_apply_overlay_plan(const dlc_manifest_t *manifest, const overlay_plan_t *plan) {
-    if (!manifest || !plan) {
+#if defined(__PROSPERO__) || defined(__FreeBSD__)
+#include <sys/param.h>
+#include <sys/mount.h>
+#include <sys/uio.h>
+#endif
+
+int dlc_build_nullfs_spec(const overlay_mount_t *m, nullfs_mount_spec_t *spec) {
+    if (!m || !spec || m->src_path[0] == '\0' || m->dst_path[0] == '\0') {
         return -1;
     }
 
+    memset(spec, 0, sizeof(*spec));
+    spec->keys[0] = "fstype";
+    spec->vals[0] = "nullfs";
+    spec->keys[1] = "fspath";
+    spec->vals[1] = m->dst_path;
+    spec->keys[2] = "from";
+    spec->vals[2] = m->src_path;
+    spec->pair_count = 3;
+
+    if (m->read_only) {
+        spec->keys[3] = "ro";
+        spec->vals[3] = "";
+        spec->pair_count = 4;
+    }
+    return 0;
+}
+
+static int default_mount_nullfs(const char *src_path, const char *dst_path, bool read_only, void *ctx) {
+    (void)ctx;
+    overlay_mount_t m;
+    memset(&m, 0, sizeof(m));
+    snprintf(m.src_path, sizeof(m.src_path), "%s", src_path);
+    snprintf(m.dst_path, sizeof(m.dst_path), "%s", dst_path);
+    m.read_only = read_only;
+
+    nullfs_mount_spec_t spec;
+    if (dlc_build_nullfs_spec(&m, &spec) != 0) {
+        return -1;
+    }
+
+#if defined(__PROSPERO__) || defined(__FreeBSD__)
+    struct iovec iov[NULLFS_IOV_MAX * 2];
+    size_t idx = 0;
+    for (size_t i = 0; i < spec.pair_count; i++) {
+        iov[idx].iov_base = (void *)(uintptr_t)spec.keys[i];
+        iov[idx].iov_len = strlen(spec.keys[i]) + 1;
+        idx++;
+        iov[idx].iov_base = (void *)(uintptr_t)spec.vals[i];
+        iov[idx].iov_len = strlen(spec.vals[i]) + 1;
+        idx++;
+    }
+    int flags = read_only ? MNT_RDONLY : 0;
+    if (nmount(iov, (u_int)idx, flags) < 0) {
+        printf("[dlc_daemon] nmount(%s -> %s) failed: errno=%d\n", src_path, dst_path, errno);
+        return -1;
+    }
+    return 0;
+#else
+    printf("[dlc_daemon] nullfs mount (host stub): %s -> %s (ro=%d)\n",
+           src_path, dst_path, (int)read_only);
+    return 0;
+#endif
+}
+
+static int default_write_file_atomic(const char *dst_path, const void *data, size_t size, void *ctx) {
+    (void)ctx;
+    if (!dst_path || !data) {
+        return -1;
+    }
+    char tmp_path[DLC_PATH_MAX + 8];
+    int n = snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", dst_path);
+    if (n < 0 || (size_t)n >= sizeof(tmp_path)) {
+        return -1;
+    }
+    FILE *fp = fopen(tmp_path, "wb");
+    if (!fp) {
+        return -1;
+    }
+    size_t written = fwrite(data, 1, size, fp);
+    int close_rc = fclose(fp);
+    if (written != size || close_rc != 0) {
+        unlink(tmp_path);
+        return -1;
+    }
+    if (rename(tmp_path, dst_path) != 0) {
+        unlink(tmp_path);
+        return -1;
+    }
+    return 0;
+}
+
+int dlc_apply_overlay_plan_with_ops(const dlc_manifest_t *manifest,
+                                    const overlay_plan_t *plan,
+                                    const dlc_apply_ops_t *ops) {
+    if (!manifest || !plan) {
+        return -1;
+    }
     if (plan->route == DLC_ROUTE_NATIVE_KSTUFF) {
         return 0;
     }
 
+    int (*mount_fn)(const char *, const char *, bool, void *) =
+        (ops && ops->mount_nullfs) ? ops->mount_nullfs : default_mount_nullfs;
+    int (*write_fn)(const char *, const void *, size_t, void *) =
+        (ops && ops->write_file_atomic) ? ops->write_file_atomic : default_write_file_atomic;
+    void *ctx = ops ? ops->ctx : NULL;
+
     for (size_t i = 0; i < plan->mount_count; i++) {
         const overlay_mount_t *m = &plan->mounts[i];
-        printf("[dlc_daemon] nullfs mount: %s -> %s\n", m->src_path, m->dst_path);
-        /* Note: actual nmount(nullfs) syscall wrapper binds to PS5 Payload SDK kernel_nmount */
+        if (mount_fn(m->src_path, m->dst_path, m->read_only, ctx) != 0) {
+            return -1;
+        }
     }
 
     if (plan->generate_ini) {
         char ini_buf[16384];
         int bytes = dlc_ini_generate(manifest, ini_buf, sizeof(ini_buf));
-        if (bytes > 0) {
-            FILE *fp = fopen("/app0/dlc_emu.ini", "wb");
-            if (fp) {
-                fwrite(ini_buf, 1, (size_t)bytes, fp);
-                fclose(fp);
-            }
+        if (bytes < 0) {
+            return -1;
+        }
+        const char *root = (manifest->game_root[0] != '\0') ? manifest->game_root : "/app0";
+        char ini_path[DLC_PATH_MAX + 32];
+        int n = snprintf(ini_path, sizeof(ini_path), "%s/dlc_emu.ini", root);
+        if (n < 0 || (size_t)n >= sizeof(ini_path)) {
+            return -1;
+        }
+        if (write_fn(ini_path, ini_buf, (size_t)bytes, ctx) != 0) {
+            return -1;
         }
     }
 
     return 0;
+}
+
+int dlc_apply_overlay_plan(const dlc_manifest_t *manifest, const overlay_plan_t *plan) {
+    return dlc_apply_overlay_plan_with_ops(manifest, plan, NULL);
 }

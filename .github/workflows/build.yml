@@ -19,20 +19,34 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Run host unit tests
+      - name: Compile & run Layer 2 C unit tests
+        run: |
+          gcc -O2 -Wall -Wextra -Werror -Ilayer2_dlc_daemon/include \
+            tests/test_layer2.c \
+            layer2_dlc_daemon/src/ini_gen.c \
+            layer2_dlc_daemon/src/entitlement_scan.c \
+            layer2_dlc_daemon/src/overlay_plan.c \
+            layer2_dlc_daemon/src/param_json.c \
+            layer2_dlc_daemon/src/dlc_scanner.c \
+            layer2_dlc_daemon/src/shellcore_hook.c \
+            -o /tmp/test_layer2
+          /tmp/test_layer2
+      - name: Run Python layout & invariant tests
         run: python -m unittest discover -s tests -v
 
   build-ps5:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
       - name: Install build tools
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential binutils clang-18 lld-18 llvm-18 git ca-certificates
+            build-essential binutils clang-18 lld-18 llvm-18 nasm yasm git ca-certificates
 
       - name: Build pinned PS5 Payload SDK
         env:
@@ -47,18 +61,25 @@ jobs:
           test -f "$RUNNER_TEMP/ps5-payload-sdk/toolchain/prospero.mk"
           echo "PS5_PAYLOAD_SDK=$RUNNER_TEMP/ps5-payload-sdk" >> "$GITHUB_ENV"
 
-      - name: Build unified kstuff-dlc.elf
+      - name: Verify crypto submodules
         run: |
-          test -s launcher/prebuilt/kstuff.elf
-          make PS5_PAYLOAD_SDK="$PS5_PAYLOAD_SDK"
+          test -f layer1_kstuff/module/BearSSL/src/ssl/ssl_engine.c
+          test -f layer1_kstuff/module/isa-l_crypto/include/isa-l_crypto/aes_xts.h
+
+      - name: Build Layer 1, Layer 2, and unified kstuff-dlc.elf
+        run: |
+          make PS5_PAYLOAD_SDK="$PS5_PAYLOAD_SDK" KSTUFF_OBS=0 -j"$(nproc)"
+          test -s layer1_kstuff/kstuff.elf
           test -s layer2_dlc_daemon/build/dlc_daemon.elf
           test -s launcher/build/kstuff-dlc.elf
+          readelf -h layer1_kstuff/kstuff.elf | grep -q 'ELF64'
           readelf -h layer2_dlc_daemon/build/dlc_daemon.elf | grep -q 'ELF64'
           readelf -h launcher/build/kstuff-dlc.elf | grep -q 'ELF64'
           mkdir -p dist
           cp launcher/build/kstuff-dlc.elf dist/kstuff-dlc.elf
+          cp layer1_kstuff/kstuff.elf dist/kstuff.elf
           cp layer2_dlc_daemon/build/dlc_daemon.elf dist/dlc_daemon.elf
-          (cd dist && sha256sum kstuff-dlc.elf dlc_daemon.elf > SHA256SUMS.txt)
+          (cd dist && sha256sum kstuff-dlc.elf kstuff.elf dlc_daemon.elf > SHA256SUMS.txt)
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
@@ -72,6 +93,7 @@ jobs:
         with:
           files: |
             dist/kstuff-dlc.elf
+            dist/kstuff.elf
             dist/dlc_daemon.elf
             dist/SHA256SUMS.txt
           generate_release_notes: true
