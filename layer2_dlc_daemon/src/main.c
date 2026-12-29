@@ -75,7 +75,7 @@ static void scan_active_titles(char applied[][DLC_TITLE_ID_LEN + 1], size_t *app
 
         char app_root[DLC_PATH_MAX];
         char dlc_root[DLC_PATH_MAX];
-        snprintf(app_root, sizeof(app_root), "%s/%s", USER_APP_ROOT, ent->d_name);
+        snprintf(app_root, sizeof(app_root), "%s/%.9s", USER_APP_ROOT, ent->d_name);
         find_dlc_root_for_title(ent->d_name, dlc_root, sizeof(dlc_root));
 
         dlc_manifest_t manifest;
@@ -96,7 +96,8 @@ static void scan_active_titles(char applied[][DLC_TITLE_ID_LEN + 1], size_t *app
         }
 
         if (*applied_count < MAX_APPLIED_TITLES) {
-            snprintf(applied[*applied_count], DLC_TITLE_ID_LEN + 1, "%s", ent->d_name);
+            memcpy(applied[*applied_count], ent->d_name, DLC_TITLE_ID_LEN);
+            applied[*applied_count][DLC_TITLE_ID_LEN] = '\0';
             (*applied_count)++;
         }
     }

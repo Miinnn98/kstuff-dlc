@@ -69,8 +69,9 @@ static void scan_addcont_dirs(const char *dlc_root, dlc_manifest_t *manifest) {
         if (ent->d_name[0] == '.') {
             continue;
         }
-        if (strncmp(ent->d_name, "addcont", 7) != 0 &&
-            !dlc_is_valid_content_id(ent->d_name)) {
+        const size_t name_len = strlen(ent->d_name);
+        const bool is_cid = (name_len == DLC_CONTENT_ID_LEN) && dlc_is_valid_content_id(ent->d_name);
+        if (strncmp(ent->d_name, "addcont", 7) != 0 && !is_cid) {
             continue;
         }
 
@@ -82,16 +83,19 @@ static void scan_addcont_dirs(const char *dlc_root, dlc_manifest_t *manifest) {
 
         dlc_entry_t entry;
         memset(&entry, 0, sizeof(entry));
-        if (dlc_is_valid_content_id(ent->d_name)) {
-            snprintf(entry.content_id, sizeof(entry.content_id), "%s", ent->d_name);
-            snprintf(entry.entitlement_id, sizeof(entry.entitlement_id), "%s", ent->d_name + 20);
+        if (is_cid) {
+            memcpy(entry.content_id, ent->d_name, DLC_CONTENT_ID_LEN);
+            entry.content_id[DLC_CONTENT_ID_LEN] = '\0';
+            memcpy(entry.entitlement_id, ent->d_name + 20, DLC_ENTITLEMENT_LEN);
+            entry.entitlement_id[DLC_ENTITLEMENT_LEN] = '\0';
         } else {
             /* Synthesize deterministic content ID for numbered addcont* folders */
+            unsigned idx = (unsigned)(manifest->count % 1000000000U);
             snprintf(entry.content_id, sizeof(entry.content_id),
-                     "IV0000-%.9s_00-ADDCONT%09zu",
-                     manifest->title_id, manifest->count);
+                     "IV0000-%.9s_00-ADDCONT%09u",
+                     manifest->title_id, idx);
             snprintf(entry.entitlement_id, sizeof(entry.entitlement_id),
-                     "ADDCONT%09zu", manifest->count);
+                     "ADDCONT%09u", idx);
         }
         snprintf(entry.mount_dir, sizeof(entry.mount_dir), "%s", sub_path);
         entry.format = DLC_FMT_FOLDER_OVERLAY;
@@ -112,7 +116,7 @@ int dlc_scan_title_dirs(const char *title_id,
     }
 
     memset(manifest, 0, sizeof(*manifest));
-    snprintf(manifest->title_id, sizeof(manifest->title_id), "%s", title_id);
+    snprintf(manifest->title_id, sizeof(manifest->title_id), "%.9s", title_id);
     if (app_root) {
         snprintf(manifest->game_root, sizeof(manifest->game_root), "%s", app_root);
     }
