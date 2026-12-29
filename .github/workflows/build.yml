@@ -1,0 +1,27 @@
+name: Build & Test kstuff-dlc
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  host-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run host unit tests
+        run: python -m unittest discover -s tests -v
+
+  build-ps5:
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/ps5-payload-dev/sdk:latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Layer 2 DLC Daemon
+        run: make -C layer2_dlc_daemon PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk

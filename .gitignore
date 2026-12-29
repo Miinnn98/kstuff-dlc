@@ -1,0 +1,11 @@
+build/
+**/build/
+*.o
+*.elf
+*.bin
+__pycache__/
+*.pyc
+.pytest_cache/
+.ag_buf.txt
+prompt.txt
+AGENTS.md
