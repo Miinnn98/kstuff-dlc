@@ -22,8 +22,8 @@
   <a href="https://github.com/Miinnn98/kstuff-dlc/releases/latest"><strong>Download Release</strong></a> &nbsp;·&nbsp;
   <a href="#architecture">Architecture</a> &nbsp;·&nbsp;
   <a href="#format-support-matrix">Format Matrix</a> &nbsp;·&nbsp;
+  <a href="#tester-verification-checklist-step-by-step">Tester Checklist</a> &nbsp;·&nbsp;
   <a href="#debug-mode--collecting-test-logs">Debug &amp; Logs</a> &nbsp;·&nbsp;
-  <a href="GUIDE.md">Testing Guide</a> &nbsp;·&nbsp;
   <a href="#building-from-source">Build</a>
 </p>
 
@@ -35,7 +35,7 @@ Every release ships both **`kstuff-dlc.elf`** (standard release) and **`kstuff-d
 
 ## Architecture
 
-`kstuff-dlc.elf` uses a sequential multi-ELF launcher (`launcher/`) that dispatches both layers into separate processes via local `elfldr` (`127.0.0.1:9021`), keeping kernel/A53 hooks strictly isolated from userland overlay logic:
+`kstuff-dlc.elf` uses a sequential multi-ELF launcher (`launcher/`) that dispatches both layers into separate processes via local `elfldr` (`127.0.0.1:9021`) with automatic connect retries, keeping kernel/A53 hooks strictly isolated from userland overlay logic:
 
 ```text
 kstuff-dlc.elf (launcher)
@@ -49,7 +49,7 @@ kstuff-dlc.elf (launcher)
  │
  └── Layer 2: layer2_dlc_daemon/ -> dlc_daemon.elf (Minimal Userland DLC/Overlay Daemon)
       ├── Scans /user/app/<TITLE_ID>, /data/dlc, and USB DLC directories
-      ├── Parses param.json & scans eboot.bin for 36-char Content IDs
+      ├── Parses param.json, checks eboot.bin SELF status, scans for 36-char Content IDs
       ├── Builds FreeBSD nmount(nullfs) overlays into /app0 (fakelib + dlc_emu .sprx + addcont*)
       ├── Atomically writes dlc_emu.ini (PSAL / PSCONS) via temp file + rename
       └── Leaves PS4 titles (CUSA*) strictly on Layer 1 native kstuff mount paths
@@ -65,38 +65,59 @@ kstuff-dlc.elf (launcher)
 | **Dumps / Folders / `.ffpkg` / `.exfat`** | Layer 2 (`dlc_daemon`) | 0 GB | `nmount(nullfs)` overlay in `/app0` + `dlc_emu` `.sprx` |
 | **Entitlement Unlockers** (`PSAL` / `PSCONS`) | Layer 2 (`dlc_daemon`) | 0 GB | Auto-generated `dlc_emu.ini` + Content ID scan |
 
-## Quick Start
+---
 
-1. Download **`kstuff-dlc.elf`** (or **`kstuff-dlc-debug.elf`** when testing/reporting bugs) and **`SHA256SUMS.txt`** from the [latest release](https://github.com/Miinnn98/kstuff-dlc/releases/latest).
-2. Verify the checksum:
-   ```bash
-   sha256sum -c SHA256SUMS.txt --ignore-missing
-   ```
-3. Run your jailbreak on PS5 (`14.00–14.42`) until `elfldr` is listening on port `9021`.
-4. Send the unified payload:
-   ```bash
-   socat -t 99999999 - TCP:<PS5_IP>:9021 < kstuff-dlc.elf
-   ```
+## Tester Verification Checklist (Step-by-Step)
 
-For the full walkthrough, see **[GUIDE.md](GUIDE.md)**.
+*(Copy and share this section directly with testers to validate builds and collect usable logs.)*
 
-## Debug Mode & Collecting Test Logs
-
-If you are testing a build or hit an error, use **Debug Mode** so both layers record detailed diagnostics:
-
-1. **Option A (Recommended):** Send **`kstuff-dlc-debug.elf`** instead of `kstuff-dlc.elf`.
-   - Layer 1 enables `KSTUFF_OBS=1` + `KSTUFF_P3_FILE_LOG=1` and writes kernel/UELF/FPKG/FSELF traces to **`/data/kstuff_p3.log`**.
-   - Launcher & Layer 2 enable `DLC_DEBUG=1` and write rotating timestamped logs (512 KB cap) to **`/data/kstuff-dlc.log`**.
-2. **Option B (Runtime toggle on release ELF):** Create an empty marker file `/data/kstuff-dlc.debug` via FTP before sending `kstuff-dlc.elf` to enable `/data/kstuff-dlc.log` without switching ELFs.
-3. *(Optional)* Capture live `klog` output from your PC before reproducing the issue:
+### Before You Start
+1. Download **`kstuff-dlc-debug.elf`** from the [latest release](https://github.com/Miinnn98/kstuff-dlc/releases/latest).
+2. *(Only if testing folder dumps / unlockers)* Stage the 3 `drakmor/dlc_emu` `.sprx` files (`libSceAppContent.sprx`, `libSceNpEntitlementAccess.sprx`, `libSceGameUpdate.sprx`) into `/data/kstuff-dlc/sprx/`.
+3. Jailbreak your PS5 (`14.00–14.42`) until `elfldr` is listening on port `9021`.
+4. Start a live `klog` capture on your PC before loading the payload:
    ```bash
    nc <PS5_IP> 3232 > klog.txt
    ```
-4. Pull **`/data/kstuff-dlc.log`** and **`/data/kstuff_p3.log`** via FTP after testing, summarize them locally (optional):
+5. Send **`kstuff-dlc-debug.elf`**:
    ```bash
-   python scripts/analyze_logs.py kstuff-dlc.log kstuff_p3.log klog.txt
+   socat -t 99999999 - TCP:<PS5_IP>:9021 < kstuff-dlc-debug.elf
    ```
-5. Open a **[Bug Report](https://github.com/Miinnn98/kstuff-dlc/issues/new?template=bug_report.yml)** and attach the log files or paste the `analyze_logs.py` summary.
+6. Wait for the PS5 notification confirming FPKG patches are installed (plus any restored-license notification).
+
+### Required Test Cases
+
+| Test | What to Run | Expected Pass Criteria |
+| :--- | :--- | :--- |
+| **1. PS4 FPKG + DLC** | Launch a `CUSA*` title with installed PS4 DLC (`ac.pkg`). | Game & DLC unlock natively via Layer 1 (`kstuff-dlc.log` shows `PS4 title stays on Layer 1`). |
+| **2. PS5 Plaintext FPKG** | Launch a `PPRPLAIN-NOAUTH!` PS5 FPKG. | Boots and runs normally with 0 GB copied to SSD. |
+| **3. PS5 Encrypted FPKG / DLC + License Repair** | Install an AES-XTS encrypted FPKG DLC (`00..00`), including one installed prior to loading `kstuff`, and launch the base game. | DLC unlocks without extracting to SSD; `klog.txt` shows `A53 key hook for encrypted FPKGs verified`, `P2 keyed reserve` / `release`, and `license: added ...` (or `already present`). |
+| **4. Folder Dump / Unlocker** | Launch a `PPSA*` dump with `/data/dlc/<TITLE_ID>/addcont*` (or USB) or embedded Content IDs. | `kstuff-dlc.log` shows `3/3 dlc_emu modules found`, `nmount(... -> /app0/..., ro=1) ok`, `wrote .../dlc_emu.ini`, and DLC appears in-game. |
+| **5. Rest Mode Stress** | Suspend the PS5 to Rest Mode while a game is open, wait 15 seconds, wake the console, and test another FPKG/DLC launch. | No kernel panic on suspend/wake; FPKGs & DLCs continue working (`klog.txt` must not show `rest mode is off` or `CRITICAL`). |
+
+### After Testing: Collect & Send Logs
+1. Connect via FTP and download:
+   - **`/data/kstuff-dlc.log`** (and `/data/kstuff-dlc.log.1` if present)
+   - **`/data/kstuff_p3.log`**
+   - **`klog.txt`** (from your PC)
+2. Report your results via **[Bug Report](https://github.com/Miinnn98/kstuff-dlc/issues/new?template=bug_report.yml)** (include your PS5 firmware, Title ID, which of Tests 1–5 passed/failed, and attach all 3 log files).
+
+---
+
+## Debug Mode & Collecting Test Logs
+
+High-risk diagnostic hooks enabled in **`kstuff-dlc-debug.elf`** (or by creating an empty `/data/kstuff-dlc.debug` file via FTP before sending `kstuff-dlc.elf`):
+
+- **Launcher (`launcher/main.c`)**: logs embedded ELF validation, `127.0.0.1:9021` connection retries (5×200 ms), and exact `errno` on socket failure to `/data/kstuff-dlc.log`.
+- **Layer 1 (`layer1_kstuff/`)**: enables `KSTUFF_OBS=1` + `KSTUFF_P3_FILE_LOG=1`, logging `/data/kstuff_p3.log` and `klog` traces for A53 key hook install/verify, `WORKERFAIL`, `P2 keyed` slot reserve/release, P2 cleanup races, and every `license:` add/skip reason.
+- **Layer 2 (`layer2_dlc_daemon/`)**: logs firmware (`fw=0x...`), `3/3` `.sprx` staging status, `param.json` `titleId`/`contentId` validation, `eboot.bin` `encrypted_self` check, `addcont*` folder discoveries, `nmount(nullfs)` `src_exists`/`dst_exists`/`uid`/`errno`, and `dlc_emu.ini` write byte counts to rotating `/data/kstuff-dlc.log` (512 KB cap).
+
+Triage collected logs locally in one command:
+```bash
+python scripts/analyze_logs.py kstuff-dlc.log kstuff_p3.log klog.txt
+```
+
+See **[GUIDE.md](GUIDE.md)** for full setup details.
 
 ## Repository Layout
 

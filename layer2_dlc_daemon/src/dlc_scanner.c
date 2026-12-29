@@ -4,8 +4,10 @@
 #include "dlc_log.h"
 #include "entitlement_scan.h"
 #include "ini_gen.h"
+#include "param_json.h"
 
 #include <dirent.h>
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -18,6 +20,48 @@ static bool dir_exists(const char *path) {
 static bool file_exists(const char *path) {
     struct stat st;
     return path && path[0] != '\0' && stat(path, &st) == 0 && S_ISREG(st.st_mode);
+}
+
+static bool is_ps5_self_magic(const char *path) {
+    FILE *fp = fopen(path, "rb");
+    if (!fp) {
+        return false;
+    }
+    uint8_t hdr[4] = {0};
+    size_t n = fread(hdr, 1, sizeof(hdr), fp);
+    fclose(fp);
+    /* PS4/PS5 signed SELF magic: 4F 15 3D 1D */
+    return n == 4 && hdr[0] == 0x4f && hdr[1] == 0x15 && hdr[2] == 0x3d && hdr[3] == 0x1d;
+}
+
+static void inspect_param_json(const char *app_root, const char *expected_tid) {
+    char pjson[DLC_PATH_MAX];
+    if (snprintf(pjson, sizeof(pjson), "%s/sce_sys/param.json", app_root) >= (int)sizeof(pjson)) {
+        return;
+    }
+    FILE *fp = fopen(pjson, "rb");
+    if (!fp) {
+        dlc_logf(DLC_LOG_DEBUG, "%s: param.json not present at %s (errno=%d)",
+                 expected_tid, pjson, errno);
+        return;
+    }
+    char buf[8192];
+    size_t n = fread(buf, 1, sizeof(buf) - 1, fp);
+    fclose(fp);
+    buf[n] = '\0';
+
+    char parsed_tid[32] = {0};
+    char parsed_cid[64] = {0};
+    if (dlc_parse_param_json(buf, n, parsed_tid, sizeof(parsed_tid), parsed_cid, sizeof(parsed_cid)) != 0) {
+        dlc_logf(DLC_LOG_WARN, "%s: failed to parse titleId from %s", expected_tid, pjson);
+        return;
+    }
+    dlc_logf(DLC_LOG_DEBUG, "%s: param.json titleId=%s contentId=%s",
+             expected_tid, parsed_tid, parsed_cid[0] ? parsed_cid : "(none)");
+    if (strncmp(parsed_tid, expected_tid, DLC_TITLE_ID_LEN) != 0) {
+        dlc_logf(DLC_LOG_WARN, "%s: param.json titleId mismatch (%s != %s)",
+                 expected_tid, parsed_tid, expected_tid);
+    }
 }
 
 int dlc_scan_file_for_ids(const char *path, dlc_manifest_t *manifest) {
@@ -129,6 +173,8 @@ int dlc_scan_title_dirs(const char *title_id,
     }
 
     if (app_root && app_root[0] != '\0') {
+        inspect_param_json(app_root, manifest->title_id);
+
         char fakelib[DLC_PATH_MAX];
         if (snprintf(fakelib, sizeof(fakelib), "%s/fakelib", app_root) < (int)sizeof(fakelib) &&
             dir_exists(fakelib)) {
@@ -140,9 +186,10 @@ int dlc_scan_title_dirs(const char *title_id,
         char eboot[DLC_PATH_MAX];
         if (snprintf(eboot, sizeof(eboot), "%s/eboot.bin", app_root) < (int)sizeof(eboot) &&
             file_exists(eboot)) {
+            bool encrypted_self = is_ps5_self_magic(eboot);
             int found = dlc_scan_file_for_ids(eboot, manifest);
-            dlc_logf(DLC_LOG_DEBUG, "%s: scanned %s -> %d Content ID(s)",
-                     manifest->title_id, eboot, found);
+            dlc_logf(DLC_LOG_DEBUG, "%s: scanned %s (encrypted_self=%d) -> %d Content ID(s)",
+                     manifest->title_id, eboot, encrypted_self ? 1 : 0, found);
         }
     }
 

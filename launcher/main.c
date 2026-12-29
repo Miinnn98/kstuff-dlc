@@ -19,19 +19,43 @@ extern const uint8_t _binary_kstuff_elf_end[];
 extern const uint8_t _binary_dlc_daemon_elf_start[];
 extern const uint8_t _binary_dlc_daemon_elf_end[];
 
-#define ELFLDR_HOST "127.0.0.1"
-#define ELFLDR_PORT 9021
+#define ELFLDR_HOST       "127.0.0.1"
+#define ELFLDR_PORT       9021
+#define ELFLDR_MAX_TRIES  5
+#define ELFLDR_RETRY_US   200000U
+
+static int connect_with_retry(const char *tag, const struct sockaddr_in *addr) {
+    for (int attempt = 1; attempt <= ELFLDR_MAX_TRIES; attempt++) {
+        int fd = socket(AF_INET, SOCK_STREAM, 0);
+        if (fd < 0) {
+            dlc_logf(DLC_LOG_ERROR, "%s: socket() failed (errno=%d: %s)",
+                     tag, errno, strerror(errno));
+            return -1;
+        }
+        if (connect(fd, (const struct sockaddr *)addr, sizeof(*addr)) == 0) {
+            if (attempt > 1) {
+                dlc_logf(DLC_LOG_DEBUG, "%s: connected to %s:%d on attempt %d",
+                         tag, ELFLDR_HOST, ELFLDR_PORT, attempt);
+            }
+            return fd;
+        }
+        int err = errno;
+        close(fd);
+        dlc_logf(DLC_LOG_WARN, "%s: connect(%s:%d) attempt %d/%d failed (errno=%d: %s)",
+                 tag, ELFLDR_HOST, ELFLDR_PORT, attempt, ELFLDR_MAX_TRIES, err, strerror(err));
+        if (attempt < ELFLDR_MAX_TRIES) {
+            usleep(ELFLDR_RETRY_US);
+        }
+    }
+    return -1;
+}
 
 static int spawn_via_elfldr(const char *tag, const uint8_t *start, const uint8_t *end) {
     size_t sz = (size_t)(end - start);
-    if (sz < 64) {
-        dlc_logf(DLC_LOG_ERROR, "%s: invalid embedded ELF (%zu bytes)", tag, sz);
-        return -1;
-    }
-
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) {
-        dlc_logf(DLC_LOG_ERROR, "%s: socket() failed (errno=%d: %s)", tag, errno, strerror(errno));
+    if (sz < 64 || start[0] != 0x7f || start[1] != 'E' || start[2] != 'L' || start[3] != 'F') {
+        dlc_logf(DLC_LOG_ERROR, "%s: invalid embedded ELF (%zu bytes, magic=%02x%02x%02x%02x)",
+                 tag, sz, sz > 0 ? start[0] : 0, sz > 1 ? start[1] : 0,
+                 sz > 2 ? start[2] : 0, sz > 3 ? start[3] : 0);
         return -1;
     }
 
@@ -41,10 +65,8 @@ static int spawn_via_elfldr(const char *tag, const uint8_t *start, const uint8_t
     addr.sin_port = htons(ELFLDR_PORT);
     inet_pton(AF_INET, ELFLDR_HOST, &addr.sin_addr);
 
-    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
-        dlc_logf(DLC_LOG_ERROR, "%s: connect(%s:%d) failed (errno=%d: %s)",
-                 tag, ELFLDR_HOST, ELFLDR_PORT, errno, strerror(errno));
-        close(fd);
+    int fd = connect_with_retry(tag, &addr);
+    if (fd < 0) {
         return -1;
     }
 

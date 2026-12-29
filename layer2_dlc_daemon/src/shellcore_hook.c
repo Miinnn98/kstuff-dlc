@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #if defined(__PROSPERO__) || defined(__FreeBSD__)
@@ -52,6 +53,9 @@ static int default_mount_nullfs(const char *src_path, const char *dst_path, bool
     }
 
 #if defined(__PROSPERO__) || defined(__FreeBSD__)
+    struct stat st_src, st_dst;
+    int src_ok = (stat(src_path, &st_src) == 0);
+    int dst_ok = (stat(dst_path, &st_dst) == 0);
     struct iovec iov[NULLFS_IOV_MAX * 2];
     size_t idx = 0;
     for (size_t i = 0; i < spec.pair_count; i++) {
@@ -64,8 +68,10 @@ static int default_mount_nullfs(const char *src_path, const char *dst_path, bool
     }
     int flags = read_only ? MNT_RDONLY : 0;
     if (nmount(iov, (u_int)idx, flags) < 0) {
-        dlc_logf(DLC_LOG_ERROR, "nmount(%s -> %s) failed (errno=%d: %s)",
-                 src_path, dst_path, errno, strerror(errno));
+        dlc_logf(DLC_LOG_ERROR,
+                 "nmount(%s -> %s) failed (errno=%d: %s, src_exists=%d, dst_exists=%d, uid=%lu)",
+                 src_path, dst_path, errno, strerror(errno), src_ok, dst_ok,
+                 (unsigned long)getuid());
         return -1;
     }
     dlc_logf(DLC_LOG_DEBUG, "nmount(%s -> %s, ro=%d) ok", src_path, dst_path, (int)read_only);
@@ -112,6 +118,12 @@ int dlc_apply_overlay_plan_with_ops(const dlc_manifest_t *manifest,
     }
     if (plan->route == DLC_ROUTE_NATIVE_KSTUFF) {
         return 0;
+    }
+
+    if (plan->inject_dlc_emu_sprx && manifest->dlc_emu_sprx_dir[0] == '\0') {
+        dlc_logf(DLC_LOG_WARN,
+                 "%s: overlay requested but dlc_emu sprx dir missing; /app0/sce_module overlay skipped",
+                 manifest->title_id);
     }
 
     int (*mount_fn)(const char *, const char *, bool, void *) =

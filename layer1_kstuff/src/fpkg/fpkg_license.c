@@ -322,9 +322,20 @@ static int repair_package(const char* path)
     const int index_error = read_file(index_path, index_max, INDEX_ENTRY_SIZE, &index);
     const int index_usable = !index_error && index_valid(&index, pkg.content_id);
     if(index_usable && index_contains(&index, label))
+    {
+#if KSTUFF_OBS
+        klog_printf("kstuff-ng: license: %s already present (%s)\n", pkg.content_id, path);
+#endif
         goto out;
+    }
     if(package_read_fake_rif(&pkg, rif))
+    {
+#if KSTUFF_OBS
+        klog_printf("kstuff-ng: license: %s skipped (%s): non-default passcode or unreadable RIF\n",
+                    pkg.content_id, path);
+#endif
         goto out;
+    }
 
     if(index_error > 0)
     {
@@ -404,5 +415,8 @@ unsigned fpkg_license_repair(void)
     added += repair_tree("/mnt/ext0/user/addcont", "ac.pkg", 2);
     added += repair_tree("/mnt/ext1/user/app", "app.pkg", 1);
     added += repair_tree("/mnt/ext1/user/addcont", "ac.pkg", 2);
+#if KSTUFF_OBS
+    klog_printf("kstuff-ng: license: startup scan complete (%u added)\n", added);
+#endif
     return added;
 }

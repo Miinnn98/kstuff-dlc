@@ -84,11 +84,15 @@ class TestKstuffDlc(unittest.TestCase):
         self.assertEqual(route_for_format("FOLDER_OVERLAY"), "USERLAND_OVERLAY")
         self.assertEqual(route_for_format("ENTITLEMENT_ONLY"), "USERLAND_OVERLAY")
 
-    def test_log_analyzer_extracts_firmware_errors_and_mounts(self):
+    def test_log_analyzer_extracts_firmware_p2_and_errors(self):
         sample = [
             "[+0000100ms][dlc_daemon][INFO] Layer 2 active fw=0x14400000 (debug=1, file_log=1)",
+            "[+0000110ms][dlc_daemon][INFO] sprx staging dir /data/kstuff-dlc/sprx: 3/3 dlc_emu modules found",
             "kstuff-ng: fpkg: A53 key hook for encrypted FPKGs verified",
-            "kstuff-ng: license: 3 added",
+            "kstuff-ng: license: UP0001-PPSA01234_00-DLC0000000000001 skipped (/user/addcont/PPSA01234/ac.pkg): non-default passcode or unreadable RIF",
+            "P2 keyed reserve slot=0 td=fffff80012345678",
+            "P2 keyed release slots=0x1",
+            "[+0000240ms][dlc_daemon][DEBUG] PPSA01234: scanned /user/app/PPSA01234/eboot.bin (encrypted_self=1) -> 0 Content ID(s)",
             "[+0000250ms][dlc_daemon][DEBUG] nmount(/data/dlc/PPSA01234/addcont0 -> /app0/addcont0, ro=1) ok",
             "[+0000260ms][dlc_daemon][INFO] applied overlay for PPSA01234 (2 entries, 3 mounts)",
             "[+0000400ms][dlc_daemon][ERROR] nmount(/bad -> /app0/bad) failed (errno=2: No such file or directory)",
@@ -96,11 +100,13 @@ class TestKstuffDlc(unittest.TestCase):
         s = analyze_logs.summarize_lines(sample)
         self.assertEqual(s["firmware"], ["0x14400000"])
         self.assertEqual(len(s["errors"]), 1)
-        self.assertEqual(len(s["layer2_mounts"]), 2)
+        self.assertEqual(len(s["layer1_p2"]), 2)
+        self.assertEqual(len(s["layer2_mounts"]), 4)
         self.assertEqual(len(s["layer1_licenses"]), 1)
         md = analyze_logs.format_markdown(s, ["kstuff-dlc.log"])
         self.assertIn("0x14400000", md)
         self.assertIn("errno=2", md)
+        self.assertIn("P2 keyed reserve", md)
 
 
 if __name__ == "__main__":
