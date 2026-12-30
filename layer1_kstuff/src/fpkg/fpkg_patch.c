@@ -1481,6 +1481,11 @@ int fpkg_patch_run_target(const struct fpkg_patch_transport *transport,
         fpkg_logf(&ctx, "[!] fixed-VA A53 worker supports installation only");
         return FPKG_PATCH_FAILURE;
     }
+    if (transport->install_bootstrap && ctx.key_hook &&
+        !transport->run_bootstrap) {
+        fpkg_logf(&ctx, "[!] fixed-VA A53 key hook install requires run_bootstrap");
+        return FPKG_PATCH_FAILURE;
+    }
     if (fpkg_build_images(&ctx) != 0) {
         fpkg_logf(&ctx, "[!] internal AArch64 branch generation failed for %x.%02x",
                  firmware >> 24, (firmware >> 16) & 0xff);
