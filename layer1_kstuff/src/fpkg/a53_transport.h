@@ -24,6 +24,8 @@ enum a53_core_lane {
 };
 
 int a53_transport_initialize(const struct a53_transport_options *options);
+int a53_transport_reused_cache(void);
+void a53_transport_invalidate_cache(void);
 int a53_transport_get_version(char *out, uint32_t out_size);
 struct fpkg_bootstrap_worker_result;
 int a53_transport_write_memory_on_core(enum a53_core_lane lane,

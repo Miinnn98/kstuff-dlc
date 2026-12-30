@@ -131,6 +131,14 @@ class TestKstuffDlc(unittest.TestCase):
         self.assertIn("cbnz w15, .Ldo_restore", worker_s)
         self.assertIn("skipped eboot.bin scan", scanner_c)
 
+        with open(os.path.join(REPO_ROOT, "layer1_kstuff/src/fpkg/a53_transport.c"), encoding="utf-8") as fp:
+            transport_c = fp.read()
+        with open(os.path.join(REPO_ROOT, "layer1_kstuff/src/fpkg/fpkg_manager.c"), encoding="utf-8") as fp:
+            manager_c = fp.read()
+        self.assertIn("cached_mailbox_valid", transport_c)
+        self.assertIn("a53_transport_invalidate_cache", transport_c)
+        self.assertIn("active_polls=%u", manager_c)
+
     def test_content_id_pattern(self):
         self.assertRegex("UP0001-PPSA01234_00-DLC0000000000001", CONTENT_ID_RE)
         self.assertNotRegex("UP0001-PPSA01234_00-SHORT", CONTENT_ID_RE)

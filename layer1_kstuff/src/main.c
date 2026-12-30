@@ -270,13 +270,14 @@ static void* p3_writer(void* arg)
         {
             if(fd >= 0 && unsynced_bytes > 0 && now - last_fsync >= 2000)
             {
+                size_t pending = unsynced_bytes;
                 uint64_t start = p3_now_ms();
                 fsync(fd);
                 last_fsync = p3_now_ms();
                 unsynced_bytes = 0;
                 uint64_t took = last_fsync - start;
                 if(took >= 1000)
-                    p3_relay("kstuff-ng: DIAG P3 fsync slow ms=%lu bytes=0\n", (unsigned long)took);
+                    p3_relay("kstuff-ng: DIAG P3 fsync slow ms=%lu bytes=%lu\n", (unsigned long)took, (unsigned long)pending);
             }
             continue;
         }
@@ -323,13 +324,14 @@ static void* p3_writer(void* arg)
         uint64_t after_write = p3_now_ms();
         if(unsynced_bytes >= 65536 || after_write - last_fsync >= 2000)
         {
+            size_t pending = unsynced_bytes;
             uint64_t start = after_write;
             fsync(fd);
             last_fsync = p3_now_ms();
             unsynced_bytes = 0;
             uint64_t took = last_fsync - start;
             if(took >= 1000)
-                p3_relay("kstuff-ng: DIAG P3 fsync slow ms=%lu bytes=%lu\n", (unsigned long)took, (unsigned long)len);
+                p3_relay("kstuff-ng: DIAG P3 fsync slow ms=%lu bytes=%lu\n", (unsigned long)took, (unsigned long)pending);
         }
     }
     return 0;

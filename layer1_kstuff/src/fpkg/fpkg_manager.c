@@ -662,22 +662,35 @@ static int install_msgbuf(uint32_t firmware)
                firmware, fpkg_patch_target_name(target));
         return -1;
     }
-    uint64_t init_t0 = monotonic_ms();
-    int init_rc = a53_transport_initialize(&options);
-    uint64_t init_ms = monotonic_ms() >= init_t0 ? monotonic_ms() - init_t0 : 0;
-    kstuff_klog_and_file_printf("kstuff-ng: fpkg: a53_transport_initialize finished rc=%d elapsed_ms=%llu\n",
-                                init_rc, (unsigned long long)init_ms);
-    if(init_rc)
-        return install_stage_failed("initialize MSGBUF A53 transport", -1);
-    g_key_hook_supported = fpkg_has_key_hook(firmware, target);
-    a53_transport_make_fpkg(&transport, 1, firmware);
-    transport.quiet_mode = 1;
-    if(fpkg_msgbuf_enable(&transport, firmware, target))
-        return install_stage_failed("enable MSGBUF backend", -1);
-    transport.has_time = key_hook_has_time;
-    transport.has_time_present = key_hook_check_has_time;
-    return fpkg_patch_run_target(&transport, firmware, target,
-                                FPKG_PATCH_INSTALL, 1);
+    for(int attempt = 0; attempt < 2; ++attempt)
+    {
+        uint64_t init_t0 = monotonic_ms();
+        int init_rc = a53_transport_initialize(&options);
+        uint64_t init_ms = monotonic_ms() >= init_t0 ? monotonic_ms() - init_t0 : 0;
+        kstuff_klog_and_file_printf("kstuff-ng: fpkg: a53_transport_initialize finished rc=%d elapsed_ms=%llu cached=%d\n",
+                                    init_rc, (unsigned long long)init_ms,
+                                    a53_transport_reused_cache());
+        if(init_rc)
+            return install_stage_failed("initialize MSGBUF A53 transport", -1);
+        g_key_hook_supported = fpkg_has_key_hook(firmware, target);
+        a53_transport_make_fpkg(&transport, 1, firmware);
+        transport.quiet_mode = 1;
+        if(fpkg_msgbuf_enable(&transport, firmware, target))
+            return install_stage_failed("enable MSGBUF backend", -1);
+        transport.has_time = key_hook_has_time;
+        transport.has_time_present = key_hook_check_has_time;
+        int rc = fpkg_patch_run_target(&transport, firmware, target,
+                                       FPKG_PATCH_INSTALL, 1);
+        if(rc == FPKG_PATCH_FAILURE && attempt == 0 &&
+           a53_transport_reused_cache())
+        {
+            kstuff_klog_and_file_printf("kstuff-ng: fpkg: cached mailbox run failed before A53 mutation; retrying with full probe\n");
+            a53_transport_invalidate_cache();
+            continue;
+        }
+        return rc;
+    }
+    return -1;
 }
 
 static int install_a53_write(struct fpkg_patch_transport *transport,
@@ -1060,7 +1073,9 @@ static int wait_for_app_swap_idle(kernel_event_flag_t event_flag)
     unsigned count = collect_settle_threads(threads);
     kstuff_krw_unlock();
     unsigned target = count ? SETTLE_IDLE_POLLS : SETTLE_BLIND_POLLS;
-    unsigned quiet = 0, polls = 0;
+    unsigned quiet = 0, polls = 0, active_polls = 0;
+    unsigned first_active_ms = 0, last_active_ms = 0;
+    int seen_active = 0;
     while(quiet < target && polls < SETTLE_MAX_POLLS)
     {
         uint64_t pattern = 0;
@@ -1075,14 +1090,27 @@ static int wait_for_app_swap_idle(kernel_event_flag_t event_flag)
         kstuff_krw_unlock();
         /* The first sample only sets the baseline. */
         if(active && polls)
+        {
+            unsigned ms = (polls + 1U) * (POWER_POLL_INTERVAL_US / 1000U);
             target = SETTLE_IDLE_POLLS_AFTER_ACTIVE;
+            if(!seen_active)
+            {
+                first_active_ms = ms;
+                seen_active = 1;
+            }
+            last_active_ms = ms;
+            ++active_polls;
+        }
         quiet = active ? 0 : quiet + 1;
         ++polls;
         usleep(POWER_POLL_INTERVAL_US);
     }
-    klog_printf("kstuff-ng: fpkg-resume: app swap %s after %u ms threads=%u\n",
-                quiet >= target ? "settled" : "still busy; continuing",
-                polls * (POWER_POLL_INTERVAL_US / 1000U), count);
+    kstuff_klog_and_file_printf(
+        "kstuff-ng: fpkg-resume: app swap %s after %u ms threads=%u active_polls=%u first_ms=%u last_ms=%u target_ms=%u\n",
+        quiet >= target ? "settled" : "still busy; continuing",
+        polls * (POWER_POLL_INTERVAL_US / 1000U), count,
+        active_polls, first_active_ms, last_active_ms,
+        target * (POWER_POLL_INTERVAL_US / 1000U));
     return 0;
 }
 
