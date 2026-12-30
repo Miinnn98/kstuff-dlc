@@ -158,7 +158,6 @@ static int parse_read_response(const uint8_t *raw, size_t raw_size,
 extern uint64_t sceKernelReadTsc(void);
 
 static int g_initialized;
-static int g_reused_cache;
 static enum fpkg_target_type g_target = FPKG_TARGET_RETAIL;
 static uint64_t g_mp4sc;
 static uint64_t g_zcn_bar2;
@@ -179,7 +178,6 @@ static uint64_t g_elapsed_ticks;
 static int g_lane0_publication_uncertain;
 static int g_critical_notification_sent;
 static int direct_lane_layout_supported(void);
-static int coredump_task_layout_known(void);
 
 void fpkg_critical_notifications_reset(void) {
     g_critical_notification_sent = 0;
@@ -1398,57 +1396,11 @@ static int callback_publish_code(void *context,
     return 0;
 }
 
-int a53_transport_reused_cache(void) {
-    return g_reused_cache;
-}
-
-void a53_transport_invalidate_cache(void) {
-    g_initialized = 0;
-    g_reused_cache = 0;
-    g_state_addr = 0;
-    g_flags_addr = 0;
-    g_buffer_slot = 0;
-    g_iommu_slot = 0;
-    g_size_slot = 0;
-}
-
-static int cached_mailbox_valid(uint64_t mp4sc, uint64_t state_slot,
-                                uint64_t flags_slot, uint64_t buffer_slot,
-                                uint64_t iommu_slot, uint64_t size_slot) {
-    if (!mp4sc || state_slot <= mp4sc || state_slot - mp4sc >= 0x1000ULL ||
-        flags_slot <= mp4sc || flags_slot - mp4sc >= 0x1000ULL ||
-        buffer_slot < mp4sc + 16ULL || buffer_slot - mp4sc >= 0x1000ULL ||
-        iommu_slot != buffer_slot - 8ULL || size_slot != buffer_slot - 16ULL)
-        return 0;
-    uint32_t state = 0, flags = 0;
-    uint64_t buffer = 0, iommu = 0, raw_size = 0;
-    if (kread32_checked(state_slot, &state) != 0 || (state & 0xffffU) != 0 ||
-        kread32_checked(flags_slot, &flags) != 0 ||
-        kread64_checked(buffer_slot, &buffer) != 0 ||
-        (buffer >> 40) != 0xffffffULL || (buffer & 0xfffffULL) != 0 ||
-        kread64_checked(iommu_slot, &iommu) != 0 || !iommu ||
-        (iommu & 0xfffULL) != 0 ||
-        kread64_checked(size_slot, &raw_size) != 0 ||
-        raw_size < 0x200000ULL || raw_size > UINT32_MAX)
-        return 0;
-    (void)flags;
-    return 1;
-}
-
 int a53_transport_initialize(const struct a53_transport_options *options) {
     if (!options)
         return -1;
-    const int was_initialized = g_initialized;
-    const uint64_t prev_mp4sc = g_mp4sc;
-    const uint64_t prev_bar2 = g_zcn_bar2;
-    const uint64_t prev_state = g_state_addr;
-    const uint64_t prev_flags = g_flags_addr;
-    const uint64_t prev_buffer = g_buffer_slot;
-    const uint64_t prev_iommu = g_iommu_slot;
-    const uint64_t prev_size = g_size_slot;
     a53_transport_shutdown();
     g_initialized = 0;
-    g_reused_cache = 0;
     g_transactions = 0;
     g_transport_opens = 0;
     g_elapsed_ticks = 0;
@@ -1460,24 +1412,9 @@ int a53_transport_initialize(const struct a53_transport_options *options) {
     g_mp4sc = 0;
     if (find_mp4_device() != 0)
         return -1;
-    if (was_initialized && g_mp4sc == prev_mp4sc && g_zcn_bar2 == prev_bar2 &&
-        cached_mailbox_valid(g_mp4sc, prev_state, prev_flags, prev_buffer,
-                             prev_iommu, prev_size)) {
-        g_state_addr = prev_state;
-        g_flags_addr = prev_flags;
-        g_buffer_slot = prev_buffer;
-        g_iommu_slot = prev_iommu;
-        g_size_slot = prev_size;
-        g_initialized = 1;
-        if (direct_lane_layout_supported() && coredump_task_layout_known()) {
-            g_reused_cache = 1;
-            kstuff_klog_and_file_printf("kstuff-ng: fpkg: reusing validated MP4 mailbox cache\n");
-            return 0;
-        }
-        g_initialized = 0;
-    }
-    if (was_initialized)
-        kstuff_klog_and_file_printf("kstuff-ng: fpkg: cached MP4 mailbox unavailable; running full probe\n");
+    /* Always run the full IOCTL_START/kevent/IOCTL_FINISH mailbox probe:
+     * skipping it on Rest Mode wake leaves the MP4 dump path unarmed on
+     * PS5 14.40 and wedges the subsequent probe timeout (15 s + 10 s). */
     return initialize_mailbox();
 }
 

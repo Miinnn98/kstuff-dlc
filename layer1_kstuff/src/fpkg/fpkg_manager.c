@@ -662,35 +662,22 @@ static int install_msgbuf(uint32_t firmware)
                firmware, fpkg_patch_target_name(target));
         return -1;
     }
-    for(int attempt = 0; attempt < 2; ++attempt)
-    {
-        uint64_t init_t0 = monotonic_ms();
-        int init_rc = a53_transport_initialize(&options);
-        uint64_t init_ms = monotonic_ms() >= init_t0 ? monotonic_ms() - init_t0 : 0;
-        kstuff_klog_and_file_printf("kstuff-ng: fpkg: a53_transport_initialize finished rc=%d elapsed_ms=%llu cached=%d\n",
-                                    init_rc, (unsigned long long)init_ms,
-                                    a53_transport_reused_cache());
-        if(init_rc)
-            return install_stage_failed("initialize MSGBUF A53 transport", -1);
-        g_key_hook_supported = fpkg_has_key_hook(firmware, target);
-        a53_transport_make_fpkg(&transport, 1, firmware);
-        transport.quiet_mode = 1;
-        if(fpkg_msgbuf_enable(&transport, firmware, target))
-            return install_stage_failed("enable MSGBUF backend", -1);
-        transport.has_time = key_hook_has_time;
-        transport.has_time_present = key_hook_check_has_time;
-        int rc = fpkg_patch_run_target(&transport, firmware, target,
-                                       FPKG_PATCH_INSTALL, 1);
-        if(rc == FPKG_PATCH_FAILURE && attempt == 0 &&
-           a53_transport_reused_cache())
-        {
-            kstuff_klog_and_file_printf("kstuff-ng: fpkg: cached mailbox run failed before A53 mutation; retrying with full probe\n");
-            a53_transport_invalidate_cache();
-            continue;
-        }
-        return rc;
-    }
-    return -1;
+    uint64_t init_t0 = monotonic_ms();
+    int init_rc = a53_transport_initialize(&options);
+    uint64_t init_ms = monotonic_ms() >= init_t0 ? monotonic_ms() - init_t0 : 0;
+    kstuff_klog_and_file_printf("kstuff-ng: fpkg: a53_transport_initialize finished rc=%d elapsed_ms=%llu\n",
+                                init_rc, (unsigned long long)init_ms);
+    if(init_rc)
+        return install_stage_failed("initialize MSGBUF A53 transport", -1);
+    g_key_hook_supported = fpkg_has_key_hook(firmware, target);
+    a53_transport_make_fpkg(&transport, 1, firmware);
+    transport.quiet_mode = 1;
+    if(fpkg_msgbuf_enable(&transport, firmware, target))
+        return install_stage_failed("enable MSGBUF backend", -1);
+    transport.has_time = key_hook_has_time;
+    transport.has_time_present = key_hook_check_has_time;
+    return fpkg_patch_run_target(&transport, firmware, target,
+                                FPKG_PATCH_INSTALL, 1);
 }
 
 static int install_a53_write(struct fpkg_patch_transport *transport,
