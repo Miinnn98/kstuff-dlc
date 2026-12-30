@@ -71,15 +71,15 @@ static void test_content_id_validation_and_scan(void) {
     assert(dlc_scan_buffer_for_ids((const uint8_t *)exact, strlen(exact), "PPSA01234", &exact_m) == 1);
     assert(exact_m.count == 1);
 
-    const char *blob =
+    const char blob[] =
         "xxUP0001-PPSA01234_00-DLC0000000000001\0"
         "UP0001-PPSA01234_00-DLC0000000000001\0"
-        "EP0002-PPSA99999_00-OTHER00000000001"
+        "EP0002-PPSA99999_00-OTHER00000000001:"
         "UP0001-PPSA01234_00-DLC0000000000002\0";
     dlc_manifest_t m;
     memset(&m, 0, sizeof(m));
     snprintf(m.title_id, sizeof(m.title_id), "PPSA01234");
-    int added = dlc_scan_buffer_for_ids((const uint8_t *)blob, 157, "PPSA01234", &m);
+    int added = dlc_scan_buffer_for_ids((const uint8_t *)blob, sizeof(blob) - 1, "PPSA01234", &m);
     assert(added == 2);
     assert(m.count == 2);
     assert(strcmp(m.entries[0].content_id, "UP0001-PPSA01234_00-DLC0000000000001") == 0);
