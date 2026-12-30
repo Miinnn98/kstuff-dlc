@@ -8,6 +8,7 @@ __pycache__/
 *.pyc
 .pytest_cache/
 .ag_buf.txt
+logs/
 prompt.txt
 AGENTS.md
 layer1_kstuff/.build-config

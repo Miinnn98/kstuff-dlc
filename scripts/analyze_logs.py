@@ -16,32 +16,53 @@ from typing import Iterable
 
 FW_RE = re.compile(r"(?:fw=0x|firmware\s+0x)([0-9a-fA-F]+)")
 LIC_RE = re.compile(r"kstuff-ng:\s+license:\s+([^\r\n]+)")
-FPKG_STATUS_RE = re.compile(r"kstuff-ng:\s+fpkg:\s+([^\r\n]+)")
-P2_RE = re.compile(r"(?:P2 keyed|P2 cleanup|DIAG WORKERFAIL|rest mode is off)[^\r\n]*")
+FPKG_STATUS_RE = re.compile(
+    r"kstuff-ng:\s+fpkg:\s+(?:Installing FPKG|FPKG patch|A53 key hook|install_patch finished|readiness accepted|\[!\])[^\r\n]*"
+)
+P2_RE = re.compile(r"(?:P2 keyed|P2 cleanup|DIAG WORKERFAIL|rest mode is off|P2 idx reserved)[^\r\n]*")
 ERR_RE = re.compile(
     r"(?:\[ERROR\]|\[WARN\]|\[!\]|CRITICAL|REBOOT_REQUIRED|NO_REPLY|failed|mismatch|errno=[1-9])",
     re.IGNORECASE,
 )
-MOUNT_RE = re.compile(
-    r"(?:applied overlay for|nmount\([^\)]+\)\s+ok|wrote\s+[^\r\n]+dlc_emu\.ini|encrypted_self=1|sprx staging dir[^\r\n]+)"
+HARD_ERR_RE = re.compile(
+    r"(?:\[ERROR\]|\[WARN\]|\[!\]|CRITICAL|REBOOT_REQUIRED|NO_REPLY|WORKERFAIL|failed|mismatch)",
+    re.IGNORECASE,
 )
+MOUNT_RE = re.compile(
+    r"(?:applied overlay for|nmount\([^\)]+\)\s+ok|wrote\s+[^\r\n]+dlc_emu\.ini|encrypted_self=1|sprx staging dir[^\r\n]+|merged\s+\d+\s+original[^\r\n]+)"
+)
+STALL_RE = re.compile(
+    r"(?:DIAG P3 trace lost \d+ events|DIAG P3 fsync slow[^\r\n]*|stage=p2 for_ms=(\d{4,})[^\r\n]*|file_drop=([1-9]\d*)[^\r\n]*)"
+)
+
+
+def _is_error_line(line: str) -> bool:
+    if "[DEBUG]" in line:
+        return bool(HARD_ERR_RE.search(line))
+    return bool(ERR_RE.search(line))
 
 
 def summarize_lines(lines: Iterable[str]) -> dict:
     summary = {
         "firmware": [],
+        "sessions": 0,
         "layer1_fpkg": [],
         "layer1_licenses": [],
         "layer1_p2": [],
+        "layer1_drops_stalls": [],
         "layer2_mounts": [],
         "errors": [],
         "total_lines": 0,
     }
+    last_alive_drop = None
     for raw in lines:
         line = raw.strip()
         if not line:
             continue
         summary["total_lines"] += 1
+
+        if "=== kstuff session start" in line or "DIAG P3 relay start" in line:
+            summary["sessions"] += 1
 
         for m in FW_RE.finditer(line):
             val = "0x" + m.group(1).lower()
@@ -49,7 +70,7 @@ def summarize_lines(lines: Iterable[str]) -> dict:
                 summary["firmware"].append(val)
 
         if "A53 key hook" in line or "FPKG patch" in line or FPKG_STATUS_RE.search(line):
-            if len(summary["layer1_fpkg"]) < 30:
+            if len(summary["layer1_fpkg"]) < 40:
                 summary["layer1_fpkg"].append(line)
 
         m_lic = LIC_RE.search(line)
@@ -60,11 +81,19 @@ def summarize_lines(lines: Iterable[str]) -> dict:
         if m_p2 and len(summary["layer1_p2"]) < 30:
             summary["layer1_p2"].append(m_p2.group(0))
 
+        if "DIAG P3 alive" in line and ("file_drop=" in line or "klog_drop=" in line):
+            last_alive_drop = line
+        elif STALL_RE.search(line) and len(summary["layer1_drops_stalls"]) < 30:
+            summary["layer1_drops_stalls"].append(line)
+
         if MOUNT_RE.search(line) and len(summary["layer2_mounts"]) < 40:
             summary["layer2_mounts"].append(line)
 
-        if ERR_RE.search(line) and len(summary["errors"]) < 60:
+        if _is_error_line(line) and len(summary["errors"]) < 60:
             summary["errors"].append(line)
+
+    if last_alive_drop and ("file_drop=0" not in last_alive_drop or "klog_drop=0" not in last_alive_drop):
+        summary["layer1_drops_stalls"].append(last_alive_drop)
 
     return summary
 
@@ -75,8 +104,10 @@ def format_markdown(summary: dict, files: list[str]) -> str:
         "### kstuff-dlc Log Summary",
         f"- **Files analyzed**: {', '.join(os.path.basename(f) for f in files)} ({summary['total_lines']} lines)",
         f"- **Detected firmware**: `{fw_str}`",
+        f"- **Layer 1 relay sessions**: {summary['sessions']}",
         f"- **Errors / warnings matched**: {len(summary['errors'])}",
         f"- **Layer 1 P2/keyed events**: {len(summary['layer1_p2'])}",
+        f"- **Layer 1 drops / stalls**: {len(summary['layer1_drops_stalls'])}",
         f"- **Layer 2 staging/mount events**: {len(summary['layer2_mounts'])}",
         "",
     ]
@@ -88,12 +119,13 @@ def format_markdown(summary: dict, files: list[str]) -> str:
         out.append("```")
         out.append("")
 
-    if summary["layer1_fpkg"] or summary["layer1_licenses"] or summary["layer1_p2"]:
-        out.append("#### Layer 1 (kstuff / FPKG / P2 / Licenses)")
+    if summary["layer1_fpkg"] or summary["layer1_licenses"] or summary["layer1_p2"] or summary["layer1_drops_stalls"]:
+        out.append("#### Layer 1 (kstuff / FPKG / P2 / Licenses / Stalls)")
         out.append("```text")
         out.extend(summary["layer1_fpkg"])
         out.extend(summary["layer1_p2"])
         out.extend(summary["layer1_licenses"])
+        out.extend(summary["layer1_drops_stalls"])
         out.append("```")
         out.append("")
 

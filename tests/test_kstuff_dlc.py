@@ -146,6 +146,24 @@ class TestKstuffDlc(unittest.TestCase):
         self.assertIn("errno=2", md)
         self.assertIn("P2 keyed reserve", md)
 
+    def test_log_analyzer_ignores_benign_debug_errno_and_tracks_sessions_stalls(self):
+        sample = [
+            "=== kstuff session start fw=0x14400005 (KSTUFF_P3_FILE_LOG=1) ===",
+            "409.485 kstuff-ng: DIAG P3 writer hb stage=p2 for_ms=10107 iter=2 klog_busy_ms=0",
+            "419.500 kstuff-ng: fpkg: install_patch finished rc=0 key_hook=1 elapsed_ms=10100",
+            "432.595 kstuff-ng: DIAG P3 trace lost 16 events",
+            "580.200 kstuff-ng: DIAG P3 alive ms=580200 acquired=10843 trace=5411 mblk=1021 blk=2841 live=0 klog_out=2156 klog_drop=3333 file_out=249 file_drop=1949",
+            "[+0000001ms][dlc_daemon][DEBUG] staged sprx absent: /data/kstuff-dlc/sprx/libSceAppContent.sprx (errno=2)",
+            "[+0023256ms][dlc_daemon][DEBUG] PPSA30552: param.json not present in app0/user/appmeta/homebrew (errno=2)",
+            "[+0024000ms][dlc_daemon][ERROR] sce_module merge attempt 1/5 failed for PPSA30552 in /mnt/sandbox/PPSA30552_000/app0 (errno=28: No space left on device)",
+        ]
+        s = analyze_logs.summarize_lines(sample)
+        self.assertEqual(s["sessions"], 1)
+        self.assertEqual(len(s["errors"]), 1)
+        self.assertIn("sce_module merge attempt", s["errors"][0])
+        self.assertEqual(len(s["layer1_drops_stalls"]), 3)
+        self.assertEqual(len(s["layer1_fpkg"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

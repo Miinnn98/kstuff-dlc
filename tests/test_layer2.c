@@ -13,10 +13,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 typedef struct {
     int mount_calls;
+    int fail_on_mount;
+    int fail_on_write;
     int unmount_calls;
     char unmounted_order[OVERLAY_MAX_MOUNTS][DLC_PATH_MAX];
     char last_src[DLC_PATH_MAX];
@@ -29,6 +32,9 @@ static int mock_mount_nullfs(const char *src, const char *dst, bool ro, void *vc
     (void)ro;
     mock_ops_ctx_t *c = (mock_ops_ctx_t *)vctx;
     c->mount_calls++;
+    if (c->fail_on_mount > 0 && c->mount_calls == c->fail_on_mount) {
+        return -1;
+    }
     snprintf(c->last_src, sizeof(c->last_src), "%s", src);
     snprintf(c->last_dst, sizeof(c->last_dst), "%s", dst);
     return 0;
@@ -44,6 +50,9 @@ static int mock_unmount_nullfs(const char *dst, void *vctx) {
 
 static int mock_write_atomic(const char *dst, const void *data, size_t size, void *vctx) {
     mock_ops_ctx_t *c = (mock_ops_ctx_t *)vctx;
+    if (c->fail_on_write) {
+        return -1;
+    }
     snprintf(c->ini_path, sizeof(c->ini_path), "%s", dst);
     assert(size < sizeof(c->ini_data));
     memcpy(c->ini_data, data, size);
@@ -56,15 +65,21 @@ static void test_content_id_validation_and_scan(void) {
     assert(!dlc_is_valid_content_id("UP0001-PPSA01234_00-SHORT"));
     assert(!dlc_is_valid_content_id("123456-PPSA01234_00-DLC0000000000001"));
 
+    const char *exact = "UP0001-PPSA01234_00-EXACT00000000001";
+    dlc_manifest_t exact_m;
+    memset(&exact_m, 0, sizeof(exact_m));
+    assert(dlc_scan_buffer_for_ids((const uint8_t *)exact, strlen(exact), "PPSA01234", &exact_m) == 1);
+    assert(exact_m.count == 1);
+
     const char *blob =
         "xxUP0001-PPSA01234_00-DLC0000000000001\0"
         "UP0001-PPSA01234_00-DLC0000000000001\0"
-        "EP0002-PPSA99999_00-OTHER00000000001\0"
+        "EP0002-PPSA99999_00-OTHER00000000001"
         "UP0001-PPSA01234_00-DLC0000000000002\0";
     dlc_manifest_t m;
     memset(&m, 0, sizeof(m));
     snprintf(m.title_id, sizeof(m.title_id), "PPSA01234");
-    int added = dlc_scan_buffer_for_ids((const uint8_t *)blob, 158, "PPSA01234", &m);
+    int added = dlc_scan_buffer_for_ids((const uint8_t *)blob, 157, "PPSA01234", &m);
     assert(added == 2);
     assert(m.count == 2);
     assert(strcmp(m.entries[0].content_id, "UP0001-PPSA01234_00-DLC0000000000001") == 0);
@@ -98,7 +113,7 @@ static void test_overlay_routing_sandbox_and_unmount(void) {
     memset(&ps5, 0, sizeof(ps5));
     snprintf(ps5.title_id, sizeof(ps5.title_id), "PPSA01234");
     snprintf(ps5.sandbox_app0, sizeof(ps5.sandbox_app0), "/mnt/sandbox/PPSA01234_000/app0");
-    snprintf(ps5.fakelib_dir, sizeof(ps5.fakelib_dir), "/mnt/sandbox/PPSA01234_000/app0/fakelib");
+    snprintf(ps5.fakelib_dir, sizeof(ps5.fakelib_dir), "/user/app/PPSA01234/fakelib");
     snprintf(ps5.dlc_emu_sprx_dir, sizeof(ps5.dlc_emu_sprx_dir), "/data/kstuff-dlc/sprx");
 
     dlc_entry_t e_native = {
@@ -119,9 +134,20 @@ static void test_overlay_routing_sandbox_and_unmount(void) {
     assert(dlc_build_overlay_plan(&ps5, &ps5_plan) == 0);
     assert(ps5_plan.route == DLC_ROUTE_USERLAND_OVERLAY);
     assert(ps5_plan.mount_count == 3);
+    assert(strcmp(ps5_plan.mounts[0].src_path, "/user/app/PPSA01234/fakelib") == 0);
     assert(strcmp(ps5_plan.mounts[0].dst_path, "/mnt/sandbox/PPSA01234_000/app0/fakelib") == 0);
     assert(strcmp(ps5_plan.mounts[1].dst_path, "/mnt/sandbox/PPSA01234_000/app0/sce_module") == 0);
     assert(strcmp(ps5_plan.mounts[2].dst_path, "/mnt/sandbox/PPSA01234_000/app0/addcont0") == 0);
+
+    /* Redundant self-mount (src == dst) for fakelib inside app0 must be skipped. */
+    dlc_manifest_t self_fakelib = ps5;
+    snprintf(self_fakelib.fakelib_dir, sizeof(self_fakelib.fakelib_dir),
+             "/mnt/sandbox/PPSA01234_000/app0/fakelib");
+    overlay_plan_t self_plan;
+    assert(dlc_build_overlay_plan(&self_fakelib, &self_plan) == 0);
+    assert(self_plan.mount_count == 2);
+    assert(strcmp(self_plan.mounts[0].dst_path, "/mnt/sandbox/PPSA01234_000/app0/sce_module") == 0);
+    assert(strcmp(self_plan.mounts[1].dst_path, "/mnt/sandbox/PPSA01234_000/app0/addcont0") == 0);
 
     nullfs_mount_spec_t spec;
     assert(dlc_build_nullfs_spec(&ps5_plan.mounts[0], &spec) == 0);
@@ -152,6 +178,91 @@ static void test_overlay_routing_sandbox_and_unmount(void) {
     assert(strcmp(ctx.unmounted_order[0], "/mnt/sandbox/PPSA01234_000/app0/addcont0") == 0);
     assert(strcmp(ctx.unmounted_order[1], "/mnt/sandbox/PPSA01234_000/app0/sce_module") == 0);
     assert(strcmp(ctx.unmounted_order[2], "/mnt/sandbox/PPSA01234_000/app0/fakelib") == 0);
+
+    /* Verify partial failure rolls back prior mounts in reverse order. */
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.fail_on_mount = 2;
+    assert(dlc_apply_overlay_plan_with_ops(&ps5, &ps5_plan, &ops) == -1);
+    assert(ctx.unmount_calls == 1);
+    assert(strcmp(ctx.unmounted_order[0], "/mnt/sandbox/PPSA01234_000/app0/fakelib") == 0);
+
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.fail_on_write = 1;
+    assert(dlc_apply_overlay_plan_with_ops(&ps5, &ps5_plan, &ops) == -1);
+    assert(ctx.unmount_calls == 3);
+    assert(strcmp(ctx.unmounted_order[0], "/mnt/sandbox/PPSA01234_000/app0/addcont0") == 0);
+    assert(strcmp(ctx.unmounted_order[1], "/mnt/sandbox/PPSA01234_000/app0/sce_module") == 0);
+    assert(strcmp(ctx.unmounted_order[2], "/mnt/sandbox/PPSA01234_000/app0/fakelib") == 0);
+}
+
+static void write_test_file(const char *path, const char *content) {
+    FILE *fp = fopen(path, "wb");
+    assert(fp != NULL);
+    assert(fwrite(content, 1, strlen(content), fp) == strlen(content));
+    assert(fclose(fp) == 0);
+}
+
+static void read_test_file(const char *path, char *out, size_t cap) {
+    FILE *fp = fopen(path, "rb");
+    assert(fp != NULL);
+    size_t n = fread(out, 1, cap - 1, fp);
+    out[n] = '\0';
+    fclose(fp);
+}
+
+static void test_merged_sce_module_staging_and_cleanup(void) {
+    const char *base = "/tmp/kstuff_dlc_test_stage";
+    const char *app0 = "/tmp/kstuff_dlc_test_stage/app0";
+    const char *app_mod = "/tmp/kstuff_dlc_test_stage/app0/sce_module";
+    const char *sprx = "/tmp/kstuff_dlc_test_stage/sprx";
+    const char *stage_root = "/tmp/kstuff_dlc_test_stage/stage";
+
+    dlc_cleanup_stage_dir("PPSA01234", stage_root);
+    unlink("/tmp/kstuff_dlc_test_stage/app0/sce_module/libc.sprx");
+    unlink("/tmp/kstuff_dlc_test_stage/app0/sce_module/libSceAppContent.sprx");
+    unlink("/tmp/kstuff_dlc_test_stage/sprx/libSceAppContent.sprx");
+    unlink("/tmp/kstuff_dlc_test_stage/sprx/libSceNpEntitlementAccess.sprx");
+    rmdir(app_mod);
+    rmdir(app0);
+    rmdir(sprx);
+    rmdir(stage_root);
+    rmdir(base);
+
+    assert(mkdir(base, 0755) == 0);
+    assert(mkdir(app0, 0755) == 0);
+    assert(mkdir(app_mod, 0755) == 0);
+    assert(mkdir(sprx, 0755) == 0);
+
+    write_test_file("/tmp/kstuff_dlc_test_stage/app0/sce_module/libc.sprx", "orig_libc");
+    write_test_file("/tmp/kstuff_dlc_test_stage/app0/sce_module/libSceAppContent.sprx", "stock_stub");
+    write_test_file("/tmp/kstuff_dlc_test_stage/sprx/libSceAppContent.sprx", "emu_appcontent");
+    write_test_file("/tmp/kstuff_dlc_test_stage/sprx/libSceNpEntitlementAccess.sprx", "emu_np");
+
+    char out[DLC_PATH_MAX] = {0};
+    assert(dlc_prepare_merged_sce_module("PPSA01234", app0, sprx, stage_root, out, sizeof(out)) == 0);
+    assert(strcmp(out, "/tmp/kstuff_dlc_test_stage/stage/PPSA01234/sce_module") == 0);
+
+    char buf[64];
+    read_test_file("/tmp/kstuff_dlc_test_stage/stage/PPSA01234/sce_module/libc.sprx", buf, sizeof(buf));
+    assert(strcmp(buf, "orig_libc") == 0);
+    read_test_file("/tmp/kstuff_dlc_test_stage/stage/PPSA01234/sce_module/libSceAppContent.sprx", buf, sizeof(buf));
+    assert(strcmp(buf, "emu_appcontent") == 0);
+    read_test_file("/tmp/kstuff_dlc_test_stage/stage/PPSA01234/sce_module/libSceNpEntitlementAccess.sprx", buf, sizeof(buf));
+    assert(strcmp(buf, "emu_np") == 0);
+
+    dlc_cleanup_stage_dir("PPSA01234", stage_root);
+    struct stat st;
+    assert(stat("/tmp/kstuff_dlc_test_stage/stage/PPSA01234", &st) != 0);
+
+    unlink("/tmp/kstuff_dlc_test_stage/app0/sce_module/libc.sprx");
+    unlink("/tmp/kstuff_dlc_test_stage/app0/sce_module/libSceAppContent.sprx");
+    unlink("/tmp/kstuff_dlc_test_stage/sprx/libSceAppContent.sprx");
+    unlink("/tmp/kstuff_dlc_test_stage/sprx/libSceNpEntitlementAccess.sprx");
+    rmdir(app_mod);
+    rmdir(app0);
+    rmdir(sprx);
+    rmdir(stage_root);
+    rmdir(base);
 }
 
 static void test_ini_preset_loader_and_preservation(void) {
@@ -229,6 +340,7 @@ int main(void) {
     test_content_id_validation_and_scan();
     test_param_json_parser();
     test_overlay_routing_sandbox_and_unmount();
+    test_merged_sce_module_staging_and_cleanup();
     test_ini_preset_loader_and_preservation();
     test_debug_logger_file_and_rotation();
     printf("test_layer2: all C unit tests passed\n");

@@ -18,6 +18,7 @@
 #include <fcntl.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <sys/stat.h>
 #include <time.h>
 
 /* The kernel R/W primitive is not thread-safe; unserialized status reads raced the FPKG install's own copies and returned its bytes. */
@@ -34,7 +35,11 @@ extern uint64_t kstuff_shared_area_kernel;
    A klog thread and a file thread each drain their own queue; a panic still leaves the synced file. */
 struct p3_queue
 {
-    char buf[16384];
+#if KSTUFF_P3_FILE_LOG
+    char buf[65536];
+#else
+    char buf[32768];
+#endif
     size_t len;
     uint64_t dropped;
     uint64_t drained;
@@ -120,15 +125,40 @@ static void p3_relay(const char* fmt, ...)
 #endif
 }
 
+void kstuff_klog_and_file_printf(const char* fmt, ...)
+{
+    char line[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(line, sizeof(line), fmt, ap);
+    va_end(ap);
+    if(n <= 0)
+        return;
+    if((size_t)n >= sizeof(line))
+        n = sizeof(line) - 1;
+    line[n] = '\0';
+    klog_printf("%s", line);
+#if KSTUFF_P3_FILE_LOG
+    uint64_t ms = p3_now_ms();
+    char stamped[sizeof(line) + 32];
+    int m = snprintf(stamped, sizeof(stamped), "%lu.%03lu %s",
+                     (unsigned long)(ms / 1000), (unsigned long)(ms % 1000), line);
+    if(m > 0)
+        p3_queue_put(&s_p3_file, stamped, (size_t)m < sizeof(stamped) ? (size_t)m : sizeof(stamped) - 1);
+#endif
+}
+
 static void* p3_klog_thread(void* arg)
 {
     (void)arg;
     static char batch[sizeof(s_p3_klog.buf)];
     char one[600];
+    size_t last_len = 0;
     for(;;)
     {
-        usleep(20000);
+        usleep(last_len ? 10000 : 20000);
         size_t len = p3_queue_take(&s_p3_klog, batch);
+        last_len = len;
         // One klog_printf per line: the SDK formats into a bounded buffer.
         for(size_t i = 0; i < len;)
         {
@@ -152,15 +182,44 @@ static void* p3_klog_thread(void* arg)
 }
 
 #if KSTUFF_P3_FILE_LOG
+#define P3_LOG_PATH "/data/kstuff_p3.log"
+#define P3_LOG_ROT_PATH "/data/kstuff_p3.log.1"
+#define P3_LOG_MAX_BYTES (2U * 1024U * 1024U)
+
+static void p3_rotate_if_needed(int* fd_ptr, size_t* written_bytes)
+{
+    struct stat st;
+    if(*fd_ptr >= 0 && *written_bytes < P3_LOG_MAX_BYTES)
+        return;
+    if(*fd_ptr >= 0)
+    {
+        if(fstat(*fd_ptr, &st) == 0 && (size_t)st.st_size < P3_LOG_MAX_BYTES)
+        {
+            *written_bytes = (size_t)st.st_size;
+            return;
+        }
+        close(*fd_ptr);
+        *fd_ptr = -1;
+        *written_bytes = 0;
+        (void)rename(P3_LOG_PATH, P3_LOG_ROT_PATH);
+        return;
+    }
+    if(stat(P3_LOG_PATH, &st) == 0 && (size_t)st.st_size >= P3_LOG_MAX_BYTES)
+        (void)rename(P3_LOG_PATH, P3_LOG_ROT_PATH);
+}
+
 static void* p3_writer(void* arg)
 {
     (void)arg;
     static char batch[sizeof(s_p3_file.buf)];
     int fd = -1;
+    int wrote_banner = 0;
+    size_t file_bytes = 0;
+    size_t last_len = 0;
     uint64_t last_hb = 0;
     for(;;)
     {
-        usleep(100000);
+        usleep(last_len ? 10000 : 100000);
         uint64_t now = p3_now_ms();
         if(now - last_hb >= 2000)
         {
@@ -182,14 +241,40 @@ static void* p3_writer(void* arg)
             }
         }
         size_t len = p3_queue_take(&s_p3_file, batch);
+        last_len = len;
         if(!len)
             continue;
+        p3_rotate_if_needed(&fd, &file_bytes);
         if(fd < 0)
-            fd = open("/data/kstuff_p3.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
+        {
+            fd = open(P3_LOG_PATH, O_WRONLY | O_CREAT | O_APPEND, 0644);
+            if(fd >= 0)
+            {
+                struct stat st;
+                if(fstat(fd, &st) == 0)
+                    file_bytes = (size_t)st.st_size;
+                if(!wrote_banner)
+                {
+                    char banner[160];
+                    int bn = snprintf(banner, sizeof(banner),
+                        "\n=== kstuff session start fw=0x%08x (KSTUFF_P3_FILE_LOG=1) ===\n",
+                        (unsigned int)kernel_get_fw_version());
+                    if(bn > 0)
+                    {
+                        ssize_t bw = write(fd, banner, (size_t)bn);
+                        if(bw > 0)
+                            file_bytes += (size_t)bw;
+                    }
+                    wrote_banner = 1;
+                }
+            }
+        }
         if(fd < 0)
             continue;
         uint64_t start = p3_now_ms();
-        write(fd, batch, len);
+        ssize_t nw = write(fd, batch, len);
+        if(nw > 0)
+            file_bytes += (size_t)nw;
         fsync(fd);
         __atomic_add_fetch(&s_p3_file.drained, 1, __ATOMIC_RELAXED);
         uint64_t took = p3_now_ms() - start;
@@ -285,7 +370,7 @@ static void* fpkg_license_repair_thread(void* arg)
 {
     (void)arg;
     unsigned licenses = fpkg_license_repair();
-    klog_printf("kstuff-ng: license: %u added\n", licenses);
+    kstuff_klog_and_file_printf("kstuff-ng: license: %u added\n", licenses);
     if(licenses)
         notify("Restored %u missing FPKG license%s. Locked DLC should work now.",
                licenses, licenses == 1 ? "" : "s");
@@ -299,10 +384,10 @@ static void start_fpkg_license_repair_async(void)
     if(rc == 0)
     {
         pthread_detach(td);
-        klog_printf("kstuff-ng: license: repair started in background\n");
+        kstuff_klog_and_file_printf("kstuff-ng: license: repair started in background\n");
         return;
     }
-    klog_printf("kstuff-ng: license: pthread_create failed (%d), running inline\n", rc);
+    kstuff_klog_and_file_printf("kstuff-ng: license: pthread_create failed (%d), running inline\n", rc);
     fpkg_license_repair_thread(0);
 }
 
@@ -313,10 +398,10 @@ int main(void)
     payload_args_t* args = payload_get_args();
     if(!args)
     {
-        klog_printf("kstuff-ng: no payload args\n");
+        kstuff_klog_and_file_printf("kstuff-ng: no payload args\n");
         return 1;
     }
-    klog_printf("kstuff-ng: args ok rwpair=%d/%d kpipe=%p\n",
+    kstuff_klog_and_file_printf("kstuff-ng: args ok rwpair=%d/%d kpipe=%p\n",
                 args->rwpair[0], args->rwpair[1], (void*)args->kpipe_addr);
 
     struct r0gdb_bootstrap bootstrap;
@@ -328,51 +413,51 @@ int main(void)
 	int fpkg_supported = fpkg_manager_firmware_supported();
     if(fpkg_supported)
     {
-        klog_printf("kstuff-ng: preparing FPKG resume gate\n");
+        kstuff_klog_and_file_printf("kstuff-ng: preparing FPKG resume gate\n");
         int fpkg_resume_gate_rv = fpkg_manager_prepare_resume_gate();
-        klog_printf("kstuff-ng: fpkg_manager_prepare_resume_gate -> %d\n", fpkg_resume_gate_rv);
+        kstuff_klog_and_file_printf("kstuff-ng: fpkg_manager_prepare_resume_gate -> %d\n", fpkg_resume_gate_rv);
         if(fpkg_resume_gate_rv)
             return 1;
     }
     else
-        klog_printf("kstuff-ng: FPKG/resume disabled for this firmware/build\n");
+        kstuff_klog_and_file_printf("kstuff-ng: FPKG/resume disabled for this firmware/build\n");
 
-    klog_printf("kstuff-ng: entering core_main\n");
+    kstuff_klog_and_file_printf("kstuff-ng: entering core_main\n");
     int rv = core_main(args->sys_dynlib_dlsym,
                        args->rwpair[0], args->rwpair[1],
                        (uintptr_t)&bootstrap,
                        args->kdata_base_addr);
-    klog_printf("kstuff-ng: core_main returned %d\n", rv);
+    kstuff_klog_and_file_printf("kstuff-ng: core_main returned %d\n", rv);
     load_stamp("core_main returned");
     if(rv != 0)
         return rv;
 
     if(args->payloadout && *args->payloadout != 0)
     {
-        klog_printf("kstuff-ng: core/hook initialization failed; power monitor not started\n");
+        kstuff_klog_and_file_printf("kstuff-ng: core/hook initialization failed; power monitor not started\n");
         return 1;
     }
 
     if(args->payloadout && *args->payloadout == 0)
     {
-        klog_printf("kstuff-ng: patching app db\n");
+        kstuff_klog_and_file_printf("kstuff-ng: patching app db\n");
         int db_rv = patch_app_db();
         *args->payloadout = db_rv;
-        klog_printf("kstuff-ng: patch_app_db -> %d\n", db_rv);
+        kstuff_klog_and_file_printf("kstuff-ng: patch_app_db -> %d\n", db_rv);
     }
 
-    klog_printf("kstuff-ng: main tid=%lu\n", (unsigned long)pthread_self());
-    klog_printf("kstuff-ng: starting shellui patch watcher\n");
+    kstuff_klog_and_file_printf("kstuff-ng: main tid=%lu\n", (unsigned long)pthread_self());
+    kstuff_klog_and_file_printf("kstuff-ng: starting shellui patch watcher\n");
     int shellui_rv = start_shellui_patch_thread(fpkg_supported);
-    klog_printf("kstuff-ng: start_shellui_patch_thread -> %d\n", shellui_rv);
+    kstuff_klog_and_file_printf("kstuff-ng: start_shellui_patch_thread -> %d\n", shellui_rv);
 
     load_stamp("load complete");
     int fpkg_monitor_rv = 0;
     if(fpkg_supported)
     {
-        klog_printf("kstuff-ng: starting FPKG power monitor (async initial install)\n");
+        kstuff_klog_and_file_printf("kstuff-ng: starting FPKG power monitor (async initial install)\n");
         fpkg_monitor_rv = fpkg_manager_start_power_monitor();
-        klog_printf("kstuff-ng: fpkg_manager_start_power_monitor -> %d\n", fpkg_monitor_rv);
+        kstuff_klog_and_file_printf("kstuff-ng: fpkg_manager_start_power_monitor -> %d\n", fpkg_monitor_rv);
         start_fpkg_license_repair_async();
     }
 

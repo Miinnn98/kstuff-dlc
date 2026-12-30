@@ -22,3 +22,21 @@ int dlc_scan_title_dirs(const char *title_id,
  * Returns count of new entries added, or -1 on error.
  */
 int dlc_scan_file_for_ids(const char *path, dlc_manifest_t *manifest);
+
+/*
+ * Prepare a non-destructive merged `sce_module` staging directory under
+ * `<stage_root>/<title_id>/sce_module` containing regular files from `<app0>/sce_module`
+ * plus the `dlc_emu` modules from `sprx_dir` (overriding any matching stubs).
+ * If `<app0>/sce_module` does not exist or has no regular files, writes `sprx_dir`
+ * directly to `out_stage_dir` without copying.
+ * Returns 0 on success, -1 on error.
+ */
+int dlc_prepare_merged_sce_module(const char *title_id,
+                                  const char *app0,
+                                  const char *sprx_dir,
+                                  const char *stage_root,
+                                  char *out_stage_dir,
+                                  size_t out_cap);
+
+/* Remove temporary `<stage_root>/<title_id>` staging files created for a sandbox. */
+void dlc_cleanup_stage_dir(const char *title_id, const char *stage_root);

@@ -62,10 +62,12 @@ int dlc_build_overlay_plan(const dlc_manifest_t *manifest, overlay_plan_t *plan)
     plan->inject_dlc_emu_sprx = true;
     plan->generate_ini = true;
 
-    /* Preserve backport fakelib first, then layer dlc_emu .sprx into <app0>/sce_module. */
+    /* Preserve backport fakelib first (skip redundant self-mount if already inside app0),
+     * then layer dlc_emu .sprx into <app0>/sce_module. */
     if (manifest->fakelib_dir[0] != '\0') {
-        char dst[DLC_PATH_MAX];
-        if (snprintf(dst, sizeof(dst), "%.*s/fakelib", DLC_PATH_MAX - 16, app0) < (int)sizeof(dst)) {
+        char dst[DLC_PATH_MAX + 16];
+        int n = snprintf(dst, sizeof(dst), "%s/fakelib", app0);
+        if (n > 0 && (size_t)n < DLC_PATH_MAX && strcmp(manifest->fakelib_dir, dst) != 0) {
             if (push_mount(plan, manifest->fakelib_dir, dst, true) < 0) {
                 return -1;
             }
@@ -73,8 +75,9 @@ int dlc_build_overlay_plan(const dlc_manifest_t *manifest, overlay_plan_t *plan)
     }
 
     if (manifest->dlc_emu_sprx_dir[0] != '\0') {
-        char dst[DLC_PATH_MAX];
-        if (snprintf(dst, sizeof(dst), "%.*s/sce_module", DLC_PATH_MAX - 16, app0) < (int)sizeof(dst)) {
+        char dst[DLC_PATH_MAX + 16];
+        int n = snprintf(dst, sizeof(dst), "%s/sce_module", app0);
+        if (n > 0 && (size_t)n < DLC_PATH_MAX) {
             if (push_mount(plan, manifest->dlc_emu_sprx_dir, dst, true) < 0) {
                 return -1;
             }
@@ -85,8 +88,9 @@ int dlc_build_overlay_plan(const dlc_manifest_t *manifest, overlay_plan_t *plan)
     for (size_t i = 0; i < manifest->count; i++) {
         const dlc_entry_t *e = &manifest->entries[i];
         if (e->format == DLC_FMT_FOLDER_OVERLAY && e->mount_dir[0] != '\0') {
-            char dst[DLC_PATH_MAX];
-            if (snprintf(dst, sizeof(dst), "%.*s/addcont%zu", DLC_PATH_MAX - 32, app0, addcont_idx) < (int)sizeof(dst)) {
+            char dst[DLC_PATH_MAX + 32];
+            int n = snprintf(dst, sizeof(dst), "%s/addcont%zu", app0, addcont_idx);
+            if (n > 0 && (size_t)n < DLC_PATH_MAX) {
                 if (push_mount(plan, e->mount_dir, dst, true) < 0) {
                     dlc_logf(DLC_LOG_WARN, "%s: mount limit (%d) reached; remaining addcont folders skipped",
                              manifest->title_id, OVERLAY_MAX_MOUNTS);

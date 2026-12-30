@@ -12,6 +12,7 @@
 #include "BearSSL/inc/bearssl_hash.h"
 #include "fpkg_license.h"
 #include "sha3_256.h"
+#include "utils.h"
 
 /* Licenses stay on the internal drive wherever the package is. */
 #define LICENSE_DIR "/user/license"
@@ -324,14 +325,14 @@ static int repair_package(const char* path)
     if(index_usable && index_contains(&index, label))
     {
 #if KSTUFF_OBS
-        klog_printf("kstuff-ng: license: %s already present (%s)\n", pkg.content_id, path);
+        kstuff_klog_and_file_printf("kstuff-ng: license: %s already present (%s)\n", pkg.content_id, path);
 #endif
         goto out;
     }
     if(package_read_fake_rif(&pkg, rif))
     {
 #if KSTUFF_OBS
-        klog_printf("kstuff-ng: license: %s skipped (%s): non-default passcode or unreadable RIF\n",
+        kstuff_klog_and_file_printf("kstuff-ng: license: %s skipped (%s): non-default passcode or unreadable RIF\n",
                     pkg.content_id, path);
 #endif
         goto out;
@@ -354,7 +355,7 @@ static int repair_package(const char* path)
          || !store_valid(&store, pkg.content_id)
          || store.size >= store_max)
     {
-        klog_printf("kstuff-ng: license: %s has no license, but the %.*s license files are unreadable or full; left alone\n",
+        kstuff_klog_and_file_printf("kstuff-ng: license: %s has no license, but the %.*s license files are unreadable or full; left alone\n",
                     pkg.content_id, SERVICE_SIZE, pkg.content_id);
         goto out;
     }
@@ -365,10 +366,10 @@ static int repair_package(const char* path)
     /* The index goes last, so it never names a license that is not there. */
     if(write_file(store_path, &store) || write_file(index_path, &index))
     {
-        klog_printf("kstuff-ng: license: cannot add %s (errno %d)\n", pkg.content_id, errno);
+        kstuff_klog_and_file_printf("kstuff-ng: license: cannot add %s (errno %d)\n", pkg.content_id, errno);
         goto out;
     }
-    klog_printf("kstuff-ng: license: added %s\n", pkg.content_id);
+    kstuff_klog_and_file_printf("kstuff-ng: license: added %s\n", pkg.content_id);
     result = 1;
 
 out:
@@ -416,7 +417,7 @@ unsigned fpkg_license_repair(void)
     added += repair_tree("/mnt/ext1/user/app", "app.pkg", 1);
     added += repair_tree("/mnt/ext1/user/addcont", "ac.pkg", 2);
 #if KSTUFF_OBS
-    klog_printf("kstuff-ng: license: startup scan complete (%u added)\n", added);
+    kstuff_klog_and_file_printf("kstuff-ng: license: startup scan complete (%u added)\n", added);
 #endif
     return added;
 }

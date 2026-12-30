@@ -61,22 +61,31 @@ int dlc_scan_buffer_for_ids(const uint8_t *buf, size_t len, const char *title_id
     }
 
     int added = 0;
-    size_t limit = len - DLC_CONTENT_ID_LEN;
+    const size_t limit = len - DLC_CONTENT_ID_LEN;
 
-    for (size_t i = 0; i <= limit; i++) {
+    for (size_t i = 0; i <= limit; ) {
+        const uint8_t *dash = memchr(buf + i + 6, '-', limit - i + 1);
+        if (!dash) {
+            break;
+        }
+        i = (size_t)(dash - buf) - 6;
         const char *cand = (const char *)(buf + i);
-        if (!dlc_is_valid_content_id(cand)) {
+        if (cand[16] != '_' || cand[19] != '-' || !dlc_is_valid_content_id(cand)) {
+            i++;
             continue;
         }
         /* Ensure boundary: not immediately preceded or followed by an alnum label char */
         if (i > 0 && is_label_char((char)buf[i - 1])) {
+            i++;
             continue;
         }
         if (i + DLC_CONTENT_ID_LEN < len && is_label_char((char)buf[i + DLC_CONTENT_ID_LEN])) {
+            i++;
             continue;
         }
         if (title_id && title_id[0] != '\0') {
             if (strncmp(cand + 7, title_id, DLC_TITLE_ID_LEN) != 0) {
+                i++;
                 continue;
             }
         }
@@ -93,7 +102,7 @@ int dlc_scan_buffer_for_ids(const uint8_t *buf, size_t len, const char *title_id
         if (dlc_manifest_add_entry(manifest, &entry) == 0) {
             added++;
         }
-        i += DLC_CONTENT_ID_LEN - 1;
+        i += DLC_CONTENT_ID_LEN;
     }
 
     return added;

@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 static bool dir_exists(const char *path) {
     struct stat st;
@@ -36,16 +37,33 @@ static bool is_ps5_self_magic(const char *path) {
 }
 
 static void inspect_param_json(const char *app_root, const char *expected_tid) {
-    char pjson[DLC_PATH_MAX];
-    if (snprintf(pjson, sizeof(pjson), "%s/sce_sys/param.json", app_root) >= (int)sizeof(pjson)) {
-        return;
+    char candidates[4][DLC_PATH_MAX + 64];
+    size_t cand_count = 0;
+
+    if (app_root && app_root[0] != '\0') {
+        snprintf(candidates[cand_count++], sizeof(candidates[0]), "%s/sce_sys/param.json", app_root);
     }
-    FILE *fp = fopen(pjson, "rb");
+    snprintf(candidates[cand_count++], sizeof(candidates[0]), "/user/app/%s/sce_sys/param.json", expected_tid);
+    snprintf(candidates[cand_count++], sizeof(candidates[0]), "/system_data/priv/appmeta/%s/param.json", expected_tid);
+    snprintf(candidates[cand_count++], sizeof(candidates[0]), "/data/homebrew/%s/sce_sys/param.json", expected_tid);
+
+    FILE *fp = NULL;
+    const char *opened_path = NULL;
+    int last_errno = 0;
+    for (size_t i = 0; i < cand_count; i++) {
+        fp = fopen(candidates[i], "rb");
+        if (fp) {
+            opened_path = candidates[i];
+            break;
+        }
+        last_errno = errno;
+    }
     if (!fp) {
-        dlc_logf(DLC_LOG_DEBUG, "%s: param.json not present at %s (errno=%d)",
-                 expected_tid, pjson, errno);
+        dlc_logf(DLC_LOG_DEBUG, "%s: param.json not present in app0/user/appmeta/homebrew (errno=%d)",
+                 expected_tid, last_errno);
         return;
     }
+
     char *buf = malloc(8192);
     if (!buf) {
         fclose(fp);
@@ -58,13 +76,13 @@ static void inspect_param_json(const char *app_root, const char *expected_tid) {
     char parsed_tid[32] = {0};
     char parsed_cid[64] = {0};
     if (dlc_parse_param_json(buf, n, parsed_tid, sizeof(parsed_tid), parsed_cid, sizeof(parsed_cid)) != 0) {
-        dlc_logf(DLC_LOG_WARN, "%s: failed to parse titleId from %s", expected_tid, pjson);
+        dlc_logf(DLC_LOG_WARN, "%s: failed to parse titleId from %s", expected_tid, opened_path);
         free(buf);
         return;
     }
     free(buf);
-    dlc_logf(DLC_LOG_DEBUG, "%s: param.json titleId=%s contentId=%s",
-             expected_tid, parsed_tid, parsed_cid[0] ? parsed_cid : "(none)");
+    dlc_logf(DLC_LOG_DEBUG, "%s: param.json (%s) titleId=%s contentId=%s",
+             expected_tid, opened_path, parsed_tid, parsed_cid[0] ? parsed_cid : "(none)");
     if (strncmp(parsed_tid, expected_tid, DLC_TITLE_ID_LEN) != 0) {
         dlc_logf(DLC_LOG_WARN, "%s: param.json titleId mismatch (%s != %s)",
                  expected_tid, parsed_tid, expected_tid);
@@ -179,6 +197,242 @@ static void scan_addcont_dirs(const char *dlc_root, dlc_manifest_t *manifest) {
     closedir(d);
 }
 
+static bool is_safe_title_id(const char *tid) {
+    if (!tid || strlen(tid) != DLC_TITLE_ID_LEN) {
+        return false;
+    }
+    for (size_t i = 0; i < DLC_TITLE_ID_LEN; i++) {
+        char c = tid[i];
+        if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static int ensure_dir_rw(const char *path) {
+    struct stat st;
+    if (stat(path, &st) == 0) {
+        return S_ISDIR(st.st_mode) ? 0 : -1;
+    }
+    if (mkdir(path, 0755) == 0) {
+        return 0;
+    }
+    return (errno == EEXIST && stat(path, &st) == 0 && S_ISDIR(st.st_mode)) ? 0 : -1;
+}
+
+static size_t count_regular_files(const char *dir) {
+    if (!dir_exists(dir)) {
+        return 0;
+    }
+    DIR *d = opendir(dir);
+    if (!d) {
+        return 0;
+    }
+    size_t count = 0;
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (ent->d_name[0] == '.' &&
+            (ent->d_name[1] == '\0' || (ent->d_name[1] == '.' && ent->d_name[2] == '\0'))) {
+            continue;
+        }
+        char p[DLC_PATH_MAX * 2 + 64];
+        int n = snprintf(p, sizeof(p), "%s/%s", dir, ent->d_name);
+        if (n > 0 && (size_t)n < sizeof(p) && file_exists(p)) {
+            count++;
+        }
+    }
+    closedir(d);
+    return count;
+}
+
+static int copy_file_chunked(const char *src, const char *dst) {
+    FILE *in = fopen(src, "rb");
+    if (!in) {
+        return -1;
+    }
+    FILE *out = fopen(dst, "wb");
+    if (!out) {
+        fclose(in);
+        return -1;
+    }
+    enum { COPY_BUF = 65536 };
+    uint8_t *buf = malloc(COPY_BUF);
+    if (!buf) {
+        fclose(in);
+        fclose(out);
+        unlink(dst);
+        return -1;
+    }
+
+    int status = 0;
+    for (;;) {
+        size_t nr = fread(buf, 1, COPY_BUF, in);
+        if (nr > 0) {
+            if (fwrite(buf, 1, nr, out) != nr) {
+                status = -1;
+                break;
+            }
+        }
+        if (nr < COPY_BUF) {
+            if (ferror(in)) {
+                status = -1;
+            }
+            break;
+        }
+    }
+
+    free(buf);
+    if (fclose(out) != 0) {
+        status = -1;
+    }
+    fclose(in);
+    if (status != 0) {
+        unlink(dst);
+    }
+    return status;
+}
+
+static int copy_dir_regular_files(const char *src_dir, const char *dst_dir, size_t *copied_out) {
+    DIR *d = opendir(src_dir);
+    if (!d) {
+        return -1;
+    }
+    size_t copied = 0;
+    int status = 0;
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (ent->d_name[0] == '.' &&
+            (ent->d_name[1] == '\0' || (ent->d_name[1] == '.' && ent->d_name[2] == '\0'))) {
+            continue;
+        }
+        char src[DLC_PATH_MAX * 2 + 64];
+        char dst[DLC_PATH_MAX * 2 + 64];
+        int ns = snprintf(src, sizeof(src), "%s/%s", src_dir, ent->d_name);
+        if (ns <= 0 || (size_t)ns >= sizeof(src) || !file_exists(src)) {
+            continue;
+        }
+        int nd = snprintf(dst, sizeof(dst), "%s/%s", dst_dir, ent->d_name);
+        if (nd <= 0 || (size_t)nd >= sizeof(dst)) {
+            status = -1;
+            break;
+        }
+        if (copy_file_chunked(src, dst) != 0) {
+            status = -1;
+            break;
+        }
+        copied++;
+    }
+    closedir(d);
+    if (copied_out) {
+        *copied_out = copied;
+    }
+    return status;
+}
+
+static void remove_dir_files(const char *dir) {
+    DIR *d = opendir(dir);
+    if (!d) {
+        return;
+    }
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (ent->d_name[0] == '.' &&
+            (ent->d_name[1] == '\0' || (ent->d_name[1] == '.' && ent->d_name[2] == '\0'))) {
+            continue;
+        }
+        char p[DLC_PATH_MAX * 2 + 64];
+        int n = snprintf(p, sizeof(p), "%s/%s", dir, ent->d_name);
+        if (n > 0 && (size_t)n < sizeof(p)) {
+            unlink(p);
+        }
+    }
+    closedir(d);
+    rmdir(dir);
+}
+
+void dlc_cleanup_stage_dir(const char *title_id, const char *stage_root) {
+    if (!is_safe_title_id(title_id) || !stage_root || stage_root[0] == '\0') {
+        return;
+    }
+    char tid_dir[DLC_PATH_MAX + 64];
+    char sce_mod_dir[DLC_PATH_MAX + 96];
+    int tn = snprintf(tid_dir, sizeof(tid_dir), "%s/%.9s", stage_root, title_id);
+    if (tn <= 0 || (size_t)tn >= sizeof(tid_dir)) {
+        return;
+    }
+    int sn = snprintf(sce_mod_dir, sizeof(sce_mod_dir), "%s/sce_module", tid_dir);
+    if (sn > 0 && (size_t)sn < sizeof(sce_mod_dir)) {
+        remove_dir_files(sce_mod_dir);
+    }
+    rmdir(tid_dir);
+}
+
+int dlc_prepare_merged_sce_module(const char *title_id,
+                                  const char *app0,
+                                  const char *sprx_dir,
+                                  const char *stage_root,
+                                  char *out_stage_dir,
+                                  size_t out_cap) {
+    if (!is_safe_title_id(title_id) || !sprx_dir || sprx_dir[0] == '\0' ||
+        !stage_root || stage_root[0] == '\0' || !out_stage_dir || out_cap == 0) {
+        return -1;
+    }
+    out_stage_dir[0] = '\0';
+    if (!dir_exists(sprx_dir)) {
+        return -1;
+    }
+
+    char app_sce_mod[DLC_PATH_MAX + 32];
+    app_sce_mod[0] = '\0';
+    if (app0 && app0[0] != '\0') {
+        snprintf(app_sce_mod, sizeof(app_sce_mod), "%s/sce_module", app0);
+    }
+
+    /* Zero copies needed when app0/sce_module does not exist or has no regular files. */
+    if (app_sce_mod[0] == '\0' || count_regular_files(app_sce_mod) == 0) {
+        int n = snprintf(out_stage_dir, out_cap, "%s", sprx_dir);
+        return (n > 0 && (size_t)n < out_cap) ? 0 : -1;
+    }
+
+    char tid_dir[DLC_PATH_MAX + 64];
+    char stage_sce_mod[DLC_PATH_MAX + 96];
+    int tn = snprintf(tid_dir, sizeof(tid_dir), "%s/%.9s", stage_root, title_id);
+    if (tn <= 0 || (size_t)tn >= sizeof(tid_dir)) {
+        return -1;
+    }
+    int sn = snprintf(stage_sce_mod, sizeof(stage_sce_mod), "%s/sce_module", tid_dir);
+    if (sn <= 0 || (size_t)sn >= sizeof(stage_sce_mod) || (size_t)sn >= out_cap) {
+        return -1;
+    }
+
+    dlc_cleanup_stage_dir(title_id, stage_root);
+    if (ensure_dir_rw(stage_root) != 0 ||
+        ensure_dir_rw(tid_dir) != 0 ||
+        ensure_dir_rw(stage_sce_mod) != 0) {
+        dlc_cleanup_stage_dir(title_id, stage_root);
+        return -1;
+    }
+
+    size_t orig_count = 0;
+    size_t sprx_count = 0;
+    if (copy_dir_regular_files(app_sce_mod, stage_sce_mod, &orig_count) != 0 ||
+        copy_dir_regular_files(sprx_dir, stage_sce_mod, &sprx_count) != 0 ||
+        sprx_count == 0) {
+        dlc_cleanup_stage_dir(title_id, stage_root);
+        return -1;
+    }
+
+    int on = snprintf(out_stage_dir, out_cap, "%s", stage_sce_mod);
+    if (on <= 0 || (size_t)on >= out_cap) {
+        dlc_cleanup_stage_dir(title_id, stage_root);
+        return -1;
+    }
+    dlc_logf(DLC_LOG_DEBUG, "%s: merged %zu original + %zu dlc_emu module(s) in %s",
+             title_id, orig_count, sprx_count, stage_sce_mod);
+    return 0;
+}
+
 int dlc_scan_title_dirs(const char *title_id,
                         const char *app_root,
                         const char *dlc_root,
@@ -197,28 +451,60 @@ int dlc_scan_title_dirs(const char *title_id,
         snprintf(manifest->dlc_emu_sprx_dir, sizeof(manifest->dlc_emu_sprx_dir), "%s", sprx_dir);
     }
 
+    char user_app_dir[DLC_PATH_MAX + 32];
+    char hb_app_dir[DLC_PATH_MAX + 32];
+    snprintf(user_app_dir, sizeof(user_app_dir), "/user/app/%s", manifest->title_id);
+    snprintf(hb_app_dir, sizeof(hb_app_dir), "/data/homebrew/%s", manifest->title_id);
+
     /* Load manual user presets BEFORE scanning eboot.bin/addcont* so PSCONS/custom labels win. */
     load_presets_from_dir(dlc_root, manifest);
     load_presets_from_dir(app_root, manifest);
+    if ((!dlc_root || strcmp(dlc_root, user_app_dir) != 0) &&
+        (!app_root || strcmp(app_root, user_app_dir) != 0)) {
+        load_presets_from_dir(user_app_dir, manifest);
+    }
+    if ((!dlc_root || strcmp(dlc_root, hb_app_dir) != 0) &&
+        (!app_root || strcmp(app_root, hb_app_dir) != 0)) {
+        load_presets_from_dir(hb_app_dir, manifest);
+    }
 
     if (app_root && app_root[0] != '\0') {
         inspect_param_json(app_root, manifest->title_id);
 
-        char fakelib[DLC_PATH_MAX];
-        if (snprintf(fakelib, sizeof(fakelib), "%s/fakelib", app_root) < (int)sizeof(fakelib) &&
-            dir_exists(fakelib)) {
+        char fakelib[DLC_PATH_MAX + 32];
+        int fn = snprintf(fakelib, sizeof(fakelib), "%s/fakelib", app_root);
+        if (fn > 0 && (size_t)fn < DLC_PATH_MAX && dir_exists(fakelib)) {
             snprintf(manifest->fakelib_dir, sizeof(manifest->fakelib_dir), "%s", fakelib);
             dlc_logf(DLC_LOG_DEBUG, "%s: preserved backport fakelib %s",
                      manifest->title_id, manifest->fakelib_dir);
         }
 
-        char eboot[DLC_PATH_MAX];
-        if (snprintf(eboot, sizeof(eboot), "%s/eboot.bin", app_root) < (int)sizeof(eboot) &&
-            file_exists(eboot)) {
+        char eboot[DLC_PATH_MAX + 32];
+        int en = snprintf(eboot, sizeof(eboot), "%s/eboot.bin", app_root);
+        if (en > 0 && (size_t)en < sizeof(eboot) && file_exists(eboot)) {
             bool encrypted_self = is_ps5_self_magic(eboot);
             int found = dlc_scan_file_for_ids(eboot, manifest);
             dlc_logf(DLC_LOG_DEBUG, "%s: scanned %s (encrypted_self=%d) -> %d Content ID(s)",
                      manifest->title_id, eboot, encrypted_self ? 1 : 0, found);
+        }
+    } else {
+        inspect_param_json(NULL, manifest->title_id);
+    }
+
+    if (manifest->fakelib_dir[0] == '\0') {
+        char ext_fakelib[DLC_PATH_MAX + 64];
+        snprintf(ext_fakelib, sizeof(ext_fakelib), "%s/fakelib", user_app_dir);
+        if (dir_exists(ext_fakelib)) {
+            snprintf(manifest->fakelib_dir, sizeof(manifest->fakelib_dir), "%s", ext_fakelib);
+            dlc_logf(DLC_LOG_DEBUG, "%s: found external fakelib %s",
+                     manifest->title_id, manifest->fakelib_dir);
+        } else {
+            snprintf(ext_fakelib, sizeof(ext_fakelib), "%s/fakelib", hb_app_dir);
+            if (dir_exists(ext_fakelib)) {
+                snprintf(manifest->fakelib_dir, sizeof(manifest->fakelib_dir), "%s", ext_fakelib);
+                dlc_logf(DLC_LOG_DEBUG, "%s: found external fakelib %s",
+                         manifest->title_id, manifest->fakelib_dir);
+            }
         }
     }
 

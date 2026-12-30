@@ -193,7 +193,7 @@ void fpkg_notify_critical(const char *format, ...) {
     va_start(args, format);
     (void)vsnprintf(message, sizeof(message), format, args);
     va_end(args);
-    klog_printf("kstuff-ng: fpkg: %s\n", message);
+    kstuff_klog_and_file_printf("kstuff-ng: fpkg: %s\n", message);
     if (g_critical_notification_sent)
         return;
     g_critical_notification_sent = 1;
@@ -229,10 +229,11 @@ static void report_transport_failure(const char *transport,
     uint32_t current_request = 0;
     uint32_t current_shadow = 0;
 
-    klog_printf("kstuff-ng: fpkg: [!] A53 %s transaction #%lu failed: stage=%s result=%d "
-           "submitted=%d request=%u command=0x%08x\n",
-           transport, (unsigned long)transaction, stage, result,
-           submitted, request, command);
+    kstuff_klog_and_file_printf(
+        "kstuff-ng: fpkg: [!] A53 %s transaction #%lu failed: stage=%s result=%d "
+        "submitted=%d request=%u command=0x%08x\n",
+        transport, (unsigned long)transaction, stage, result,
+        submitted, request, command);
     if (submitted)
         fpkg_notify_critical(
             "[!] CRITICAL FPKG install error: A53 %s transaction #%lu "
@@ -1339,7 +1340,7 @@ static int callback_write(void *context, uint64_t address, const void *source,
 
 static void callback_log(void *context, const char *message) {
     (void)context;
-    klog_printf("kstuff-ng: fpkg: %s\n", message);
+    kstuff_klog_and_file_printf("kstuff-ng: fpkg: %s\n", message);
 }
 
 static void callback_critical(void *context, const char *message) {

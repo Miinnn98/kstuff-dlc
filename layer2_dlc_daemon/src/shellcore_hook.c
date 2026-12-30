@@ -153,6 +153,15 @@ static int default_write_file_atomic(const char *dst_path, const void *data, siz
     return 0;
 }
 
+static void rollback_mounts(const overlay_plan_t *plan,
+                            size_t mounted,
+                            int (*unmount_fn)(const char *, void *),
+                            void *ctx) {
+    for (size_t rev = mounted; rev > 0; rev--) {
+        (void)unmount_fn(plan->mounts[rev - 1].dst_path, ctx);
+    }
+}
+
 int dlc_apply_overlay_plan_with_ops(const dlc_manifest_t *manifest,
                                     const overlay_plan_t *plan,
                                     const dlc_apply_ops_t *ops) {
@@ -171,26 +180,33 @@ int dlc_apply_overlay_plan_with_ops(const dlc_manifest_t *manifest,
 
     int (*mount_fn)(const char *, const char *, bool, void *) =
         (ops && ops->mount_nullfs) ? ops->mount_nullfs : default_mount_nullfs;
+    int (*unmount_fn)(const char *, void *) =
+        (ops && ops->unmount_nullfs) ? ops->unmount_nullfs : default_unmount_nullfs;
     int (*write_fn)(const char *, const void *, size_t, void *) =
         (ops && ops->write_file_atomic) ? ops->write_file_atomic : default_write_file_atomic;
     void *ctx = ops ? ops->ctx : NULL;
 
+    size_t mounted = 0;
     for (size_t i = 0; i < plan->mount_count; i++) {
         const overlay_mount_t *m = &plan->mounts[i];
         if (mount_fn(m->src_path, m->dst_path, m->read_only, ctx) != 0) {
+            rollback_mounts(plan, mounted, unmount_fn, ctx);
             return -1;
         }
+        mounted++;
     }
 
     if (plan->generate_ini) {
         enum { INI_BUF_CAP = 16384 };
         char *ini_buf = malloc(INI_BUF_CAP);
         if (!ini_buf) {
+            rollback_mounts(plan, mounted, unmount_fn, ctx);
             return -1;
         }
         int bytes = dlc_ini_generate(manifest, ini_buf, INI_BUF_CAP);
         if (bytes < 0) {
             free(ini_buf);
+            rollback_mounts(plan, mounted, unmount_fn, ctx);
             return -1;
         }
         const char *root = (manifest->sandbox_app0[0] != '\0') ? manifest->sandbox_app0
@@ -199,11 +215,13 @@ int dlc_apply_overlay_plan_with_ops(const dlc_manifest_t *manifest,
         int n = snprintf(ini_path, sizeof(ini_path), "%s/dlc_emu.ini", root);
         if (n < 0 || (size_t)n >= sizeof(ini_path)) {
             free(ini_buf);
+            rollback_mounts(plan, mounted, unmount_fn, ctx);
             return -1;
         }
         int wrc = write_fn(ini_path, ini_buf, (size_t)bytes, ctx);
         free(ini_buf);
         if (wrc != 0) {
+            rollback_mounts(plan, mounted, unmount_fn, ctx);
             return -1;
         }
         dlc_logf(DLC_LOG_DEBUG, "wrote %s (%d bytes)", ini_path, bytes);

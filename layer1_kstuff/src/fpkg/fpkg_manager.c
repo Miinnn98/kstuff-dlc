@@ -170,7 +170,7 @@ static int key_hook_check_has_time(uint32_t ms)
 
 static int install_stage_failed(const char *stage, int result)
 {
-    klog_printf("kstuff-ng: fpkg: [!] FPKG installation stage failed: %s (result=%d)\n",
+    kstuff_klog_and_file_printf("kstuff-ng: fpkg: [!] FPKG installation stage failed: %s (result=%d)\n",
            stage, result);
     return result;
 }
@@ -471,14 +471,14 @@ static int arm_resume_shadow(struct power_monitor_state *monitor, uint64_t count
     if(query_retained_fpkg_count(&observed) || observed != count)
         goto rollback;
     monitor->early_resume_armed = 1;
-    klog_printf("kstuff-ng: fpkg-resume: shadow contexts armed mounts=%u\n",
+    kstuff_klog_and_file_printf("kstuff-ng: fpkg-resume: shadow contexts armed mounts=%u\n",
                monitor->resume_mount_count);
     return 0;
 
 rollback:
     if(restore_resume_args(monitor, 1))
     {
-        klog_printf("kstuff-ng: fpkg-resume: callback rollback failed; reboot required\n");
+        kstuff_klog_and_file_printf("kstuff-ng: fpkg-resume: callback rollback failed; reboot required\n");
         return 8;
     }
     result = 7;
@@ -518,7 +518,7 @@ static int restore_resume_contexts(struct power_monitor_state *monitor)
         return -1;
     }
     monitor->early_resume_armed = 0;
-    klog_printf("kstuff-ng: fpkg-resume: original callback contexts restored mounts=%u\n",
+    kstuff_klog_and_file_printf("kstuff-ng: fpkg-resume: original callback contexts restored mounts=%u\n",
                monitor->resume_mount_count);
     return 0;
 }
@@ -553,7 +553,7 @@ static int resume_original_fpkg_workers(struct power_monitor_state *monitor)
             return -1;
         mount->worker_context = 0;
     }
-    klog_printf("kstuff-ng: fpkg-resume: original FPKG I/O workers ready mounts=%u\n",
+    kstuff_klog_and_file_printf("kstuff-ng: fpkg-resume: original FPKG I/O workers ready mounts=%u\n",
                monitor->resume_mount_count);
     clear_resume_shadow_state(monitor);
     return 0;
@@ -781,15 +781,19 @@ static int run_install_locked(void)
     fpkg_critical_notifications_reset();
     /* A53 transport changes the process auth ID and uses the SDK's shared
      * kernel R/W pipe. Keep ShellUI patching out until transport shutdown. */
+    uint64_t t0 = monotonic_ms();
     kstuff_krw_lock();
     a53_transport_shutdown();
     result = install_patch();
     a53_transport_shutdown();
     kstuff_krw_unlock();
+    uint64_t elapsed_ms = monotonic_ms() >= t0 ? monotonic_ms() - t0 : 0;
     g_key_hook_verified = result == FPKG_PATCH_SUCCESS_KEYED;
+    kstuff_klog_and_file_printf("kstuff-ng: fpkg: install_patch finished rc=%d key_hook=%d elapsed_ms=%llu\n",
+                                result, g_key_hook_verified, (unsigned long long)elapsed_ms);
     if(g_key_hook_verified)
     {
-        klog_printf("kstuff-ng: fpkg: A53 key hook for encrypted FPKGs verified\n");
+        kstuff_klog_and_file_printf("kstuff-ng: fpkg: A53 key hook for encrypted FPKGs verified\n");
         result = FPKG_PATCH_SUCCESS;
     }
     /* A transport may report an uncertain A53 state while returning a
@@ -845,7 +849,7 @@ static int restore_fpkg_ready(kernel_event_flag_t event_flag, int reuse_verified
     else
     {
         if((kernel_get_fw_version() & 0xffff0000U) >= 0x11600000U)
-            klog_printf("kstuff-ng: fpkg: Installing FPKG patch. Please wait...\n");
+            kstuff_klog_and_file_printf("kstuff-ng: fpkg: Installing FPKG patch. Please wait...\n");
         notify("Installing FPKG patch. Please wait...");
         result = run_install_locked();
     }
@@ -876,14 +880,14 @@ static int restore_fpkg_ready(kernel_event_flag_t event_flag, int reuse_verified
     {
         if(ready_publish_failed && !result && !state_changed)
         {
-            klog_printf("kstuff-ng: fpkg: [!] FPKG patch installed, but readiness was refused\n");
+            kstuff_klog_and_file_printf("kstuff-ng: fpkg: [!] FPKG patch installed, but readiness was refused\n");
             notify("FPKG patch installed, but kstuff refused to enable it. FPKG is disabled.");
         }
         else if(!g_patch_installed)
             notify("FPKG patch installation failed. FPKG is disabled.");
         else if(g_key_hook_supported && !g_key_hook_verified)
         {
-            klog_printf("kstuff-ng: fpkg: FPKG patch installed without encrypted FPKG support.\n");
+            kstuff_klog_and_file_printf("kstuff-ng: fpkg: FPKG patch installed without encrypted FPKG support.\n");
             notify("FPKG patch installed, but encrypted FPKGs will not work.");
         }
         else
@@ -892,13 +896,13 @@ static int restore_fpkg_ready(kernel_event_flag_t event_flag, int reuse_verified
             const int has_attempt = fpkg_bootstrap_get_success(&cycle, &lane);
             if(has_attempt)
             {
-                klog_printf("kstuff-ng: fpkg: FPKG patch installed successfully (%u/%u).\n",
+                kstuff_klog_and_file_printf("kstuff-ng: fpkg: FPKG patch installed successfully (%u/%u).\n",
                             cycle, lane);
                 notify("FPKG patch installed successfully (%u/%u).", cycle, lane);
             }
             else
             {
-                klog_printf("kstuff-ng: fpkg: FPKG patch installed successfully.\n");
+                kstuff_klog_and_file_printf("kstuff-ng: fpkg: FPKG patch installed successfully.\n");
                 notify("FPKG patch installed successfully.");
             }
         }
@@ -1078,7 +1082,7 @@ static int fpkg_manager_resume(struct power_monitor_state *monitor)
                 !monitor->early_resume_failed && !monitor->resume_mount_count;
     monitor->patch_reuse = FPKG_PATCH_REUSE_NONE;
     monitor->ready_refused = 0;
-    klog_printf("kstuff-ng: fpkg-resume: %s\n",
+    kstuff_klog_and_file_printf("kstuff-ng: fpkg-resume: %s\n",
                 reuse ? "preparation rejected; reusing verified FPKG patch"
                       : "manager: validation begin");
     if(!reuse && monitor->resume_requested == FPKG_RESUME_REQUEST &&
@@ -1088,7 +1092,7 @@ static int fpkg_manager_resume(struct power_monitor_state *monitor)
     int result = restore_fpkg_ready(monitor->event_flag, reuse);
     if(!result)
         monitor->patch_reuse = FPKG_PATCH_REUSE_VERIFIED;
-    klog_printf("kstuff-ng: fpkg-resume: manager: validation end rc=%d\n", result);
+    kstuff_klog_and_file_printf("kstuff-ng: fpkg-resume: manager: validation end rc=%d\n", result);
     load_stamp("fpkg validation end");
     return result;
 }
@@ -1155,7 +1159,7 @@ static void complete_resume_gate_request(struct power_monitor_state *monitor,
             klog_printf("kstuff-ng: fpkg-resume: completion publication failed; retaining response\n");
         return;
     }
-    klog_printf("kstuff-ng: fpkg-resume: request=0x%x %s\n",
+    kstuff_klog_and_file_printf("kstuff-ng: fpkg-resume: request=0x%x %s\n",
                monitor->resume_requested, ready ? "confirmed" : "denied");
     monitor->resume_requested = 0;
     monitor->completion_bits = 0;
@@ -1173,11 +1177,11 @@ static int restore_sleep_security_flag(struct power_monitor_state *monitor)
     kstuff_krw_unlock();
     if(failed)
     {
-        klog_printf("kstuff-ng: fpkg-resume: [!] security_flags bit 0x04 restore failed; reboot required\n");
+        kstuff_klog_and_file_printf("kstuff-ng: fpkg-resume: [!] security_flags bit 0x04 restore failed; reboot required\n");
         return -1;
     }
     monitor->security_flag_restore_pending = 0;
-    klog_printf("kstuff-ng: fpkg-resume: security_flags bit 0x04 restored\n");
+    kstuff_klog_and_file_printf("kstuff-ng: fpkg-resume: security_flags bit 0x04 restored\n");
     return 0;
 }
 
@@ -1207,11 +1211,11 @@ static int clear_sleep_security_flag(struct power_monitor_state *monitor)
         return 0;
     if(clear_failed)
     {
-        klog_printf("kstuff-ng: fpkg-resume: [!] security_flags bit 0x04 clear failed; denying suspend\n");
+        kstuff_klog_and_file_printf("kstuff-ng: fpkg-resume: [!] security_flags bit 0x04 clear failed; denying suspend\n");
         (void)restore_sleep_security_flag(monitor);
         return -1;
     }
-    klog_printf("kstuff-ng: fpkg-resume: security_flags bit 0x04 cleared for suspend\n");
+    kstuff_klog_and_file_printf("kstuff-ng: fpkg-resume: security_flags bit 0x04 cleared for suspend\n");
     return 0;
 }
 
