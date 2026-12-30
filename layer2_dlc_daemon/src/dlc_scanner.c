@@ -451,10 +451,10 @@ int dlc_scan_title_dirs(const char *title_id,
         snprintf(manifest->dlc_emu_sprx_dir, sizeof(manifest->dlc_emu_sprx_dir), "%s", sprx_dir);
     }
 
-    char user_app_dir[DLC_PATH_MAX + 32];
-    char hb_app_dir[DLC_PATH_MAX + 32];
-    snprintf(user_app_dir, sizeof(user_app_dir), "/user/app/%s", manifest->title_id);
-    snprintf(hb_app_dir, sizeof(hb_app_dir), "/data/homebrew/%s", manifest->title_id);
+    char user_app_dir[64];
+    char hb_app_dir[64];
+    snprintf(user_app_dir, sizeof(user_app_dir), "/user/app/%.9s", manifest->title_id);
+    snprintf(hb_app_dir, sizeof(hb_app_dir), "/data/homebrew/%.9s", manifest->title_id);
 
     /* Load manual user presets BEFORE scanning eboot.bin/addcont* so PSCONS/custom labels win. */
     load_presets_from_dir(dlc_root, manifest);
@@ -471,16 +471,16 @@ int dlc_scan_title_dirs(const char *title_id,
     if (app_root && app_root[0] != '\0') {
         inspect_param_json(app_root, manifest->title_id);
 
-        char fakelib[DLC_PATH_MAX + 32];
-        int fn = snprintf(fakelib, sizeof(fakelib), "%s/fakelib", app_root);
-        if (fn > 0 && (size_t)fn < DLC_PATH_MAX && dir_exists(fakelib)) {
-            snprintf(manifest->fakelib_dir, sizeof(manifest->fakelib_dir), "%s", fakelib);
+        char fakelib[DLC_PATH_MAX];
+        int fn = snprintf(fakelib, sizeof(fakelib), "%.*s/fakelib", DLC_PATH_MAX - 16, app_root);
+        if (fn > 0 && (size_t)fn < sizeof(manifest->fakelib_dir) && dir_exists(fakelib)) {
+            memcpy(manifest->fakelib_dir, fakelib, (size_t)fn + 1);
             dlc_logf(DLC_LOG_DEBUG, "%s: preserved backport fakelib %s",
                      manifest->title_id, manifest->fakelib_dir);
         }
 
-        char eboot[DLC_PATH_MAX + 32];
-        int en = snprintf(eboot, sizeof(eboot), "%s/eboot.bin", app_root);
+        char eboot[DLC_PATH_MAX];
+        int en = snprintf(eboot, sizeof(eboot), "%.*s/eboot.bin", DLC_PATH_MAX - 16, app_root);
         if (en > 0 && (size_t)en < sizeof(eboot) && file_exists(eboot)) {
             bool encrypted_self = is_ps5_self_magic(eboot);
             int found = dlc_scan_file_for_ids(eboot, manifest);
@@ -492,7 +492,7 @@ int dlc_scan_title_dirs(const char *title_id,
     }
 
     if (manifest->fakelib_dir[0] == '\0') {
-        char ext_fakelib[DLC_PATH_MAX + 64];
+        char ext_fakelib[128];
         snprintf(ext_fakelib, sizeof(ext_fakelib), "%s/fakelib", user_app_dir);
         if (dir_exists(ext_fakelib)) {
             snprintf(manifest->fakelib_dir, sizeof(manifest->fakelib_dir), "%s", ext_fakelib);
