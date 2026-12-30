@@ -405,6 +405,155 @@ static void test_nullfs_mount_guard_and_selective_rollback(void) {
     assert(strstr(ctx.ini_data, "UP0001-PPSA01234_00-ADDCONT000000001") != NULL);
 }
 
+static void store_le16(uint8_t *p, uint16_t v) {
+    p[0] = (uint8_t)(v & 0xffu);
+    p[1] = (uint8_t)((v >> 8) & 0xffu);
+}
+
+static void store_le64(uint8_t *p, uint64_t v) {
+    for (int i = 0; i < 8; i++) {
+        p[i] = (uint8_t)((v >> (8 * i)) & 0xffu);
+    }
+}
+
+static void write_synth_ps5_pkg(const char *path,
+                                uint8_t signed_byte,
+                                const char *content_id,
+                                bool plaintext_seed) {
+    enum { SB_OFF = 0x1000, CNT_OFF = 0x2000, TOTAL_SZ = 0x2100 };
+    uint8_t *buf = calloc(1, TOTAL_SZ);
+    assert(buf != NULL);
+
+    memcpy(buf, "\x7f" "FIH", 4);
+    buf[5] = signed_byte;
+    store_le64(buf + 0x10, 0x10000ULL);
+    store_le64(buf + 0x20, SB_OFF);
+    store_le64(buf + 0x28, 0x10000ULL);
+    store_le64(buf + 0x58, CNT_OFF);
+    store_le64(buf + 0x60, 0x10000ULL);
+
+    store_le64(buf + SB_OFF + 0x00, 2ULL);
+    store_le64(buf + SB_OFF + 0x08, 0x20130315ULL);
+    store_le16(buf + SB_OFF + 0x1c, 0x000du);
+    store_le64(buf + SB_OFF + 0x20, 0x10000ULL);
+    if (plaintext_seed) {
+        memcpy(buf + SB_OFF + 0x370, "PPRPLAIN-NOAUTH!", 16);
+    } else {
+        for (size_t i = 0; i < 16; i++) {
+            buf[SB_OFF + 0x370 + i] = (uint8_t)(0xa0u + i);
+        }
+    }
+
+    memcpy(buf + CNT_OFF, "\x7f" "CNT", 4);
+    memcpy(buf + CNT_OFF + 0x40, content_id, DLC_CONTENT_ID_LEN);
+
+    FILE *fp = fopen(path, "wb");
+    assert(fp != NULL);
+    assert(fwrite(buf, 1, TOTAL_SZ, fp) == TOTAL_SZ);
+    assert(fclose(fp) == 0);
+    free(buf);
+}
+
+static void write_synth_ps4_pkg(const char *path, const char *content_id) {
+    uint8_t buf[0x100];
+    memset(buf, 0, sizeof(buf));
+    memcpy(buf, "\x7f" "CNT", 4);
+    memcpy(buf + 0x40, content_id, DLC_CONTENT_ID_LEN);
+    FILE *fp = fopen(path, "wb");
+    assert(fp != NULL);
+    assert(fwrite(buf, 1, sizeof(buf), fp) == sizeof(buf));
+    assert(fclose(fp) == 0);
+}
+
+static void test_addcont_pkg_header_inspection_and_scan(void) {
+    const char *root = "/tmp/kstuff_dlc_test_addcont";
+    const char *d_retail = "/tmp/kstuff_dlc_test_addcont/00000000PREORDER";
+    const char *d_aes = "/tmp/kstuff_dlc_test_addcont/DEBUGAES00000001";
+    const char *d_plain = "/tmp/kstuff_dlc_test_addcont/DEBUGPLN00000002";
+    const char *d_json = "/tmp/kstuff_dlc_test_addcont/JSONONLY00000003";
+    const char *p_retail = "/tmp/kstuff_dlc_test_addcont/00000000PREORDER/ac.pkg";
+    const char *p_aes = "/tmp/kstuff_dlc_test_addcont/DEBUGAES00000001/ac.pkg";
+    const char *p_plain = "/tmp/kstuff_dlc_test_addcont/DEBUGPLN00000002/ac.pkg";
+    const char *p_json = "/tmp/kstuff_dlc_test_addcont/JSONONLY00000003/ac.json";
+    const char *p_ps4 = "/tmp/kstuff_dlc_test_addcont/ps4_ac.pkg";
+
+    unlink(p_retail);
+    unlink(p_aes);
+    unlink(p_plain);
+    unlink(p_json);
+    unlink(p_ps4);
+    rmdir(d_retail);
+    rmdir(d_aes);
+    rmdir(d_plain);
+    rmdir(d_json);
+    rmdir(root);
+
+    assert(mkdir(root, 0755) == 0);
+    assert(mkdir(d_retail, 0755) == 0);
+    assert(mkdir(d_aes, 0755) == 0);
+    assert(mkdir(d_plain, 0755) == 0);
+    assert(mkdir(d_json, 0755) == 0);
+
+    write_synth_ps5_pkg(p_retail, 0x80, "EP1004-PPSA38500_00-00000000PREORDER", false);
+    write_synth_ps5_pkg(p_aes, 0x00, "EP1004-PPSA38500_00-DEBUGAES00000001", false);
+    write_synth_ps5_pkg(p_plain, 0x00, "EP1004-PPSA38500_00-DEBUGPLN00000002", true);
+    write_test_file(p_json, "{\"url\":\"https://example.invalid/EP1004-PPSA38500_00-JSONONLY00000003.pkg\"}");
+    write_synth_ps4_pkg(p_ps4, "UP0001-CUSA01234_00-PS4DLC0000000001");
+
+    dlc_pkg_info_t info;
+    assert(dlc_inspect_pkg_header(p_retail, &info) == 0);
+    assert(info.kind == DLC_PKG_PS5_RETAIL_ENCRYPTED);
+    assert(info.fih_signed_byte == 0x80);
+    assert(info.outer_pfs_encrypted == true);
+    assert(info.has_superblock == true);
+    assert(info.superblock_mode == 0x000d);
+    assert(strcmp(info.content_id, "EP1004-PPSA38500_00-00000000PREORDER") == 0);
+    assert(strcmp(info.entitlement_id, "00000000PREORDER") == 0);
+
+    assert(dlc_inspect_pkg_header(p_aes, &info) == 0);
+    assert(info.kind == DLC_PKG_PS5_DEBUG_AES_XTS);
+    assert(info.fih_signed_byte == 0x00);
+    assert(info.outer_pfs_encrypted == true);
+    assert(strcmp(info.content_id, "EP1004-PPSA38500_00-DEBUGAES00000001") == 0);
+
+    assert(dlc_inspect_pkg_header(p_plain, &info) == 0);
+    assert(info.kind == DLC_PKG_PS5_DEBUG_PLAIN);
+    assert(info.fih_signed_byte == 0x00);
+    assert(info.outer_pfs_encrypted == false);
+
+    assert(dlc_inspect_pkg_header(p_ps4, &info) == 0);
+    assert(info.kind == DLC_PKG_PS4_CNT);
+    assert(strcmp(info.content_id, "UP0001-CUSA01234_00-PS4DLC0000000001") == 0);
+
+    dlc_manifest_t m;
+    memset(&m, 0, sizeof(m));
+    snprintf(m.title_id, sizeof(m.title_id), "PPSA38500");
+    int added = dlc_scan_user_addcont_dir(root, &m);
+    assert(added == 4);
+    assert(m.count == 4);
+
+    char ini[4096];
+    int ini_len = dlc_ini_generate(&m, ini, sizeof(ini));
+    assert(ini_len > 0);
+    /* Retail encrypted + ac.json fallback emit PSAL entitlements with zero extraction. */
+    assert(strstr(ini, "[EP1004-PPSA38500_00-00000000PREORDER]") != NULL);
+    assert(strstr(ini, "[EP1004-PPSA38500_00-JSONONLY00000003]") != NULL);
+    /* Debug FPKGs stay on Layer 1 native kstuff (not emitted into dlc_emu.ini). */
+    assert(strstr(ini, "DEBUGAES00000001") == NULL);
+    assert(strstr(ini, "DEBUGPLN00000002") == NULL);
+
+    unlink(p_retail);
+    unlink(p_aes);
+    unlink(p_plain);
+    unlink(p_json);
+    unlink(p_ps4);
+    rmdir(d_retail);
+    rmdir(d_aes);
+    rmdir(d_plain);
+    rmdir(d_json);
+    rmdir(root);
+}
+
 int main(void) {
     test_content_id_validation_and_scan();
     test_param_json_parser();
@@ -413,6 +562,7 @@ int main(void) {
     test_ini_preset_loader_and_preservation();
     test_debug_logger_file_and_rotation();
     test_nullfs_mount_guard_and_selective_rollback();
+    test_addcont_pkg_header_inspection_and_scan();
     printf("test_layer2: all C unit tests passed\n");
     return 0;
 }

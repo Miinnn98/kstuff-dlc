@@ -208,6 +208,270 @@ static void scan_addcont_dirs(const char *dlc_root, dlc_manifest_t *manifest) {
     closedir(d);
 }
 
+static uint16_t load_le16(const uint8_t *p) {
+    return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
+}
+
+static uint64_t load_le64(const uint8_t *p) {
+    uint64_t v = 0;
+    for (int i = 0; i < 8; i++) {
+        v |= ((uint64_t)p[i]) << (8 * i);
+    }
+    return v;
+}
+
+static bool read_exact_at(FILE *fp, uint64_t off, uint8_t *buf, size_t len) {
+    if (!fp || !buf || off > (uint64_t)INT64_MAX - len) {
+        return false;
+    }
+    if (fseeko(fp, (off_t)off, SEEK_SET) != 0) {
+        return false;
+    }
+    return fread(buf, 1, len, fp) == len;
+}
+
+const char *dlc_pkg_kind_name(dlc_pkg_kind_t kind) {
+    switch (kind) {
+        case DLC_PKG_PS4_CNT:
+            return "ps4_cnt";
+        case DLC_PKG_PS5_DEBUG_PLAIN:
+            return "ps5_debug_plain";
+        case DLC_PKG_PS5_DEBUG_AES_XTS:
+            return "ps5_debug_aes_xts";
+        case DLC_PKG_PS5_RETAIL_ENCRYPTED:
+            return "ps5_retail_encrypted";
+        default:
+            return "unknown";
+    }
+}
+
+int dlc_inspect_pkg_header(const char *pkg_path, dlc_pkg_info_t *out) {
+    if (!pkg_path || pkg_path[0] == '\0' || !out) {
+        return -1;
+    }
+    memset(out, 0, sizeof(*out));
+
+    FILE *fp = fopen(pkg_path, "rb");
+    if (!fp) {
+        return -1;
+    }
+
+    struct stat st;
+    if (fstat(fileno(fp), &st) != 0 || st.st_size < 0x64) {
+        fclose(fp);
+        return -1;
+    }
+    const uint64_t file_size = (uint64_t)st.st_size;
+
+    uint8_t fih[0x64];
+    if (!read_exact_at(fp, 0, fih, sizeof(fih))) {
+        fclose(fp);
+        return -1;
+    }
+
+    bool is_fih = (memcmp(fih, "\x7f" "FIH", 4) == 0);
+    bool is_cnt = (memcmp(fih, "\x7f" "CNT", 4) == 0);
+    if (!is_fih && !is_cnt) {
+        fclose(fp);
+        return -1;
+    }
+
+    uint64_t cnt_off = 0;
+    if (is_fih) {
+        out->fih_signed_byte = fih[5];
+        cnt_off = load_le64(fih + 0x58);
+        if (cnt_off >= (1ULL << 40) || cnt_off > file_size || file_size - cnt_off < 0x64) {
+            fclose(fp);
+            return -1;
+        }
+    }
+    out->cnt_offset = cnt_off;
+
+    uint8_t cnt[0x64];
+    if (!read_exact_at(fp, cnt_off, cnt, sizeof(cnt)) || memcmp(cnt, "\x7f" "CNT", 4) != 0) {
+        fclose(fp);
+        return -1;
+    }
+
+    char cid[DLC_CONTENT_ID_LEN + 1];
+    memcpy(cid, cnt + 0x40, DLC_CONTENT_ID_LEN);
+    cid[DLC_CONTENT_ID_LEN] = '\0';
+    if (!dlc_is_valid_content_id(cid)) {
+        fclose(fp);
+        return -1;
+    }
+    memcpy(out->content_id, cid, DLC_CONTENT_ID_LEN + 1);
+    memcpy(out->entitlement_id, cid + 20, DLC_ENTITLEMENT_LEN);
+    out->entitlement_id[DLC_ENTITLEMENT_LEN] = '\0';
+
+    if (!is_fih) {
+        out->kind = DLC_PKG_PS4_CNT;
+        out->outer_pfs_encrypted = false;
+        fclose(fp);
+        return 0;
+    }
+
+    /* Probe standard PS5 outer PFS superblock offsets without decrypting any PFS data. */
+    const uint64_t sb_candidates[] = {
+        load_le64(fih + 0x20),
+        load_le64(fih + 0x28),
+        load_le64(fih + 0x18),
+        0x10000ULL,
+        0x1000ULL,
+        0x2000ULL,
+        0x4000ULL,
+    };
+    static const char plain_marker[16] = {
+        'P', 'P', 'R', 'P', 'L', 'A', 'I', 'N',
+        '-', 'N', 'O', 'A', 'U', 'T', 'H', '!'
+    };
+    bool is_plain_marker = false;
+    uint8_t sb[0x380];
+
+    for (size_t i = 0; i < sizeof(sb_candidates) / sizeof(sb_candidates[0]); i++) {
+        uint64_t cand = sb_candidates[i];
+        if (cand == 0 || cand == cnt_off || cand > file_size || file_size - cand < sizeof(sb)) {
+            continue;
+        }
+        bool seen = false;
+        for (size_t j = 0; j < i; j++) {
+            if (sb_candidates[j] == cand) {
+                seen = true;
+                break;
+            }
+        }
+        if (seen) {
+            continue;
+        }
+        if (!read_exact_at(fp, cand, sb, sizeof(sb))) {
+            continue;
+        }
+        uint64_t ver = load_le64(sb + 0x00);
+        uint64_t magic = load_le64(sb + 0x08);
+        uint64_t block_sz = load_le64(sb + 0x20);
+        if (ver == 2ULL && magic > 0x01332a0aULL && block_sz == 0x10000ULL) {
+            out->has_superblock = true;
+            out->superblock_offset = cand;
+            out->superblock_mode = load_le16(sb + 0x1c);
+            if (memcmp(sb + 0x370, plain_marker, sizeof(plain_marker)) == 0) {
+                is_plain_marker = true;
+            }
+            break;
+        }
+    }
+
+    fclose(fp);
+
+    if (out->fih_signed_byte != 0) {
+        out->kind = DLC_PKG_PS5_RETAIL_ENCRYPTED;
+        out->outer_pfs_encrypted = true;
+    } else if (is_plain_marker) {
+        out->kind = DLC_PKG_PS5_DEBUG_PLAIN;
+        out->outer_pfs_encrypted = false;
+    } else {
+        out->kind = DLC_PKG_PS5_DEBUG_AES_XTS;
+        out->outer_pfs_encrypted = true;
+    }
+    return 0;
+}
+
+int dlc_scan_user_addcont_dir(const char *title_addcont_dir, dlc_manifest_t *manifest) {
+    if (!title_addcont_dir || title_addcont_dir[0] == '\0' || !manifest) {
+        return -1;
+    }
+    if (!dir_exists(title_addcont_dir)) {
+        return 0;
+    }
+
+    DIR *d = opendir(title_addcont_dir);
+    if (!d) {
+        return -1;
+    }
+
+    int added = 0;
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (manifest->count >= DLC_MAX_ENTRIES) {
+            break;
+        }
+        if (ent->d_name[0] == '.') {
+            continue;
+        }
+
+        char sub_dir[DLC_PATH_MAX * 2 + 64];
+        int sn = snprintf(sub_dir, sizeof(sub_dir), "%s/%s", title_addcont_dir, ent->d_name);
+        if (sn <= 0 || (size_t)sn >= sizeof(sub_dir) || !dir_exists(sub_dir)) {
+            continue;
+        }
+
+        char pkg_path[DLC_PATH_MAX * 2 + 96];
+        int pn = snprintf(pkg_path, sizeof(pkg_path), "%s/ac.pkg", sub_dir);
+        if (pn > 0 && (size_t)pn < sizeof(pkg_path) && file_exists(pkg_path)) {
+            dlc_pkg_info_t info;
+            if (dlc_inspect_pkg_header(pkg_path, &info) == 0) {
+                if (manifest->title_id[0] != '\0' &&
+                    strncmp(info.content_id + 7, manifest->title_id, DLC_TITLE_ID_LEN) != 0) {
+                    dlc_logf(DLC_LOG_DEBUG,
+                             "%s: skipping addcont pkg %s (mismatched content_id=%s)",
+                             manifest->title_id, pkg_path, info.content_id);
+                    continue;
+                }
+
+                dlc_entry_t entry;
+                memset(&entry, 0, sizeof(entry));
+                memcpy(entry.content_id, info.content_id, DLC_CONTENT_ID_LEN + 1);
+                memcpy(entry.entitlement_id, info.entitlement_id, DLC_ENTITLEMENT_LEN + 1);
+                entry.is_consumable = false;
+
+                switch (info.kind) {
+                    case DLC_PKG_PS4_CNT:
+                        entry.format = DLC_FMT_PS4_FPKG;
+                        break;
+                    case DLC_PKG_PS5_DEBUG_PLAIN:
+                        entry.format = DLC_FMT_PS5_FPKG_PLAIN;
+                        break;
+                    case DLC_PKG_PS5_DEBUG_AES_XTS:
+                        entry.format = DLC_FMT_PS5_FPKG_AES_XTS;
+                        break;
+                    case DLC_PKG_PS5_RETAIL_ENCRYPTED:
+                    default:
+                        /* Zero-extraction entitlement fallback: never fail on encrypted outer PFS. */
+                        entry.format = DLC_FMT_ENTITLEMENT_ONLY;
+                        break;
+                }
+
+                int add_rc = dlc_manifest_add_entry(manifest, &entry);
+                if (add_rc == 0) {
+                    added++;
+                }
+                dlc_logf(DLC_LOG_DEBUG,
+                         "%s: addcont pkg -> %s kind=%s fih_signed=0x%02x sb_mode=0x%04x outer_pfs_enc=%d (%s)",
+                         manifest->title_id, info.content_id, dlc_pkg_kind_name(info.kind),
+                         (unsigned)info.fih_signed_byte, (unsigned)info.superblock_mode,
+                         info.outer_pfs_encrypted ? 1 : 0, pkg_path);
+                continue;
+            }
+            dlc_logf(DLC_LOG_DEBUG,
+                     "%s: addcont pkg header unreadable (%s), trying ac.json fallback",
+                     manifest->title_id, pkg_path);
+        }
+
+        char json_path[DLC_PATH_MAX * 2 + 96];
+        int jn = snprintf(json_path, sizeof(json_path), "%s/ac.json", sub_dir);
+        if (jn > 0 && (size_t)jn < sizeof(json_path) && file_exists(json_path)) {
+            int jadded = dlc_scan_file_for_ids(json_path, manifest);
+            if (jadded > 0) {
+                added += jadded;
+                dlc_logf(DLC_LOG_DEBUG, "%s: addcont ac.json fallback -> +%d Content ID(s) (%s)",
+                         manifest->title_id, jadded, json_path);
+            }
+        }
+    }
+
+    closedir(d);
+    return added;
+}
+
 static bool is_safe_title_id(const char *tid) {
     if (!tid || strlen(tid) != DLC_TITLE_ID_LEN) {
         return false;
@@ -536,6 +800,24 @@ int dlc_scan_title_dirs(const char *title_id,
 
     if (dlc_root && dlc_root[0] != '\0') {
         scan_addcont_dirs(dlc_root, manifest);
+    }
+
+    /* When dlc_emu .sprx modules are staged, inspect installed /user/addcont/<TITLE_ID>
+     * packages using zero-extraction header parsing (\x7fFIH + \x7fCNT+0x40 / ac.json). */
+    if (manifest->dlc_emu_sprx_dir[0] != '\0' && is_safe_title_id(manifest->title_id)) {
+        static const char *const addcont_roots[] = {
+            "/user/addcont",
+            "/mnt/ext0/user/addcont",
+            "/mnt/ext1/user/addcont",
+        };
+        for (size_t i = 0; i < sizeof(addcont_roots) / sizeof(addcont_roots[0]); i++) {
+            char ac_title_dir[128];
+            int an = snprintf(ac_title_dir, sizeof(ac_title_dir), "%s/%.9s",
+                              addcont_roots[i], manifest->title_id);
+            if (an > 0 && (size_t)an < sizeof(ac_title_dir)) {
+                (void)dlc_scan_user_addcont_dir(ac_title_dir, manifest);
+            }
+        }
     }
 
     return 0;

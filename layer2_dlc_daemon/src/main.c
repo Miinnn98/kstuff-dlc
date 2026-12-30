@@ -348,19 +348,27 @@ static bool scan_active_sandboxes(dlc_manifest_t *manifest, overlay_plan_t *plan
                 dlc_logf(DLC_LOG_INFO, "applied overlay for %s in %s (%zu entries, %zu mounts)",
                          tid, app0, manifest->count, plan->mount_count);
             } else {
+                int apply_errno = errno;
                 slot->apply_retries++;
                 if (slot->has_stage_dir) {
                     dlc_cleanup_stage_dir(tid, DEFAULT_STAGE_ROOT);
                     slot->has_stage_dir = false;
                 }
-                dlc_logf(DLC_LOG_ERROR,
-                         "overlay apply attempt %u/%u failed for %s in %s (errno=%d: %s)",
-                         slot->apply_retries, SANDBOX_APPLY_MAX_RETRY,
-                         tid, app0, errno, strerror(errno));
-                if (slot->apply_retries >= SANDBOX_APPLY_MAX_RETRY) {
+                if (apply_errno == EROFS) {
+                    dlc_logf(DLC_LOG_WARN,
+                             "overlay skipped for %s in %s: app0 is read-only (EROFS); staying on Layer 1 native path",
+                             tid, app0);
                     slot->done = true;
                 } else {
-                    any_pending = true;
+                    dlc_logf(DLC_LOG_ERROR,
+                             "overlay apply attempt %u/%u failed for %s in %s (errno=%d: %s)",
+                             slot->apply_retries, SANDBOX_APPLY_MAX_RETRY,
+                             tid, app0, apply_errno, strerror(apply_errno));
+                    if (slot->apply_retries >= SANDBOX_APPLY_MAX_RETRY) {
+                        slot->done = true;
+                    } else {
+                        any_pending = true;
+                    }
                 }
             }
         } else {

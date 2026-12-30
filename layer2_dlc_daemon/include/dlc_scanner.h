@@ -38,5 +38,25 @@ int dlc_prepare_merged_sce_module(const char *title_id,
                                   char *out_stage_dir,
                                   size_t out_cap);
 
+/*
+ * Inspect a PS5 (\x7fFIH) or PS4 (\x7fCNT) ac.pkg / app.pkg header without decrypting
+ * or extracting its outer PFS. Recovers the unencrypted 36-char Content ID from
+ * \x7fCNT+0x40 and classifies debug plaintext, debug AES-XTS, retail encrypted, or PS4.
+ * Returns 0 on success, -1 if unreadable or unrecognized.
+ */
+int dlc_inspect_pkg_header(const char *pkg_path, dlc_pkg_info_t *out);
+
+/* Return a stable short label for a dlc_pkg_kind_t value. */
+const char *dlc_pkg_kind_name(dlc_pkg_kind_t kind);
+
+/*
+ * Scan a PS5 addcont directory (`<root>/<LABEL>/ac.pkg` or `ac.json`, such as
+ * `/user/addcont/<TITLE_ID>`) without extracting outer PFS containers.
+ * Debug FPKGs stay routed to Layer 1 native kstuff; retail-encrypted ac.pkg and
+ * ac.json fallback entries emit entitlement-only (PSAL) entries for dlc_emu.ini.
+ * Returns count of new entries added, or -1 on error.
+ */
+int dlc_scan_user_addcont_dir(const char *title_addcont_dir, dlc_manifest_t *manifest);
+
 /* Remove temporary `<stage_root>/<title_id>` staging files created for a sandbox. */
 void dlc_cleanup_stage_dir(const char *title_id, const char *stage_root);

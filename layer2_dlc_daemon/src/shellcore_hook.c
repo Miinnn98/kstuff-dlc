@@ -183,20 +183,26 @@ static int default_write_file_atomic(const char *dst_path, const void *data, siz
     }
     FILE *fp = fopen(tmp_path, "wb");
     if (!fp) {
-        dlc_logf(DLC_LOG_ERROR, "fopen(%s) failed (errno=%d: %s)", tmp_path, errno, strerror(errno));
+        int saved_errno = errno;
+        dlc_logf(DLC_LOG_ERROR, "fopen(%s) failed (errno=%d: %s)", tmp_path, saved_errno, strerror(saved_errno));
+        errno = saved_errno;
         return -1;
     }
     size_t written = fwrite(data, 1, size, fp);
     int close_rc = fclose(fp);
     if (written != size || close_rc != 0) {
-        dlc_logf(DLC_LOG_ERROR, "write/close(%s) failed (errno=%d: %s)", tmp_path, errno, strerror(errno));
+        int saved_errno = errno;
+        dlc_logf(DLC_LOG_ERROR, "write/close(%s) failed (errno=%d: %s)", tmp_path, saved_errno, strerror(saved_errno));
         unlink(tmp_path);
+        errno = saved_errno;
         return -1;
     }
     if (rename(tmp_path, dst_path) != 0) {
+        int saved_errno = errno;
         dlc_logf(DLC_LOG_ERROR, "rename(%s -> %s) failed (errno=%d: %s)",
-                 tmp_path, dst_path, errno, strerror(errno));
+                 tmp_path, dst_path, saved_errno, strerror(saved_errno));
         unlink(tmp_path);
+        errno = saved_errno;
         return -1;
     }
     return 0;
@@ -279,9 +285,11 @@ int dlc_apply_overlay_plan_with_ops(const dlc_manifest_t *manifest,
             return -1;
         }
         int wrc = write_fn(ini_path, ini_buf, (size_t)bytes, ctx);
+        int saved_errno = errno;
         free(ini_buf);
         if (wrc != 0) {
             rollback_mounts(undo_paths, undo_count, unmount_fn, ctx);
+            errno = saved_errno;
             return -1;
         }
         dlc_logf(DLC_LOG_DEBUG, "wrote %s (%d bytes)", ini_path, bytes);

@@ -25,6 +25,26 @@ typedef enum {
     DLC_ROUTE_USERLAND_OVERLAY,  /* Handled by Layer 2 (nullfs app0 + dlc_emu.sprx + dlc_emu.ini) */
 } dlc_route_t;
 
+typedef enum {
+    DLC_PKG_UNKNOWN = 0,
+    DLC_PKG_PS4_CNT,              /* Legacy / PS4 \x7fCNT package at offset 0 */
+    DLC_PKG_PS5_DEBUG_PLAIN,      /* PS5 \x7fFIH debug (signed=0x00) + PPRPLAIN-NOAUTH! outer PFS */
+    DLC_PKG_PS5_DEBUG_AES_XTS,    /* PS5 \x7fFIH debug (signed=0x00) + encrypted outer PFS (00..00) */
+    DLC_PKG_PS5_RETAIL_ENCRYPTED, /* PS5 \x7fFIH retail (signed!=0x00, e.g. 0x80) encrypted outer PFS */
+} dlc_pkg_kind_t;
+
+typedef struct {
+    dlc_pkg_kind_t kind;
+    uint8_t fih_signed_byte;
+    uint16_t superblock_mode;
+    uint64_t cnt_offset;
+    uint64_t superblock_offset;
+    bool has_superblock;
+    bool outer_pfs_encrypted;
+    char content_id[DLC_CONTENT_ID_LEN + 1];
+    char entitlement_id[DLC_ENTITLEMENT_LEN + 1];
+} dlc_pkg_info_t;
+
 typedef struct {
     char content_id[DLC_CONTENT_ID_LEN + 1];       /* e.g. UP0001-PPSA01234_00-DLC0000000000001 */
     char entitlement_id[DLC_ENTITLEMENT_LEN + 1];  /* 16-char entitlement label */

@@ -1,13 +1,17 @@
 """Host unit & structural tests for kstuff-dlc (Layer 1 + Layer 2 + Firmware 14.00-14.42)."""
 
+import hashlib
 import os
 import re
+import struct
 import sys
+import tempfile
 import unittest
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO_ROOT, "scripts"))
 import analyze_logs  # noqa: E402
+import inspect_ac_pkg  # noqa: E402
 
 CONTENT_ID_RE = re.compile(r"^[A-Z]{2}[0-9]{4}-[A-Z]{4}[0-9]{5}_[0-9]{2}-[A-Z0-9_-]{16}$")
 SUPPORTED_14XX = ["1400", "1410", "1420", "1422", "1423", "1440", "1442"]
@@ -30,6 +34,7 @@ class TestKstuffDlc(unittest.TestCase):
             ".gitmodules",
             ".github/ISSUE_TEMPLATE/bug_report.yml",
             "scripts/analyze_logs.py",
+            "scripts/inspect_ac_pkg.py",
             "launcher/Makefile",
             "launcher/main.c",
             "launcher/payloads.S",
@@ -192,6 +197,100 @@ class TestKstuffDlc(unittest.TestCase):
         self.assertIn("sce_module merge attempt", s["errors"][0])
         self.assertEqual(len(s["layer1_drops_stalls"]), 4)
         self.assertEqual(len(s["layer1_fpkg"]), 1)
+
+    def test_inspect_ac_pkg_retail_debug_and_aes_xts_keys(self):
+        def build_ps5_pkg(path: str, signed_byte: int, cid: str, plain: bool, valid_passcode: bool):
+            sb_off = 0x1000
+            cnt_off = 0x2000
+            table_off = 0x100
+            entry_data_off = 0x200
+            buf = bytearray(0x2300)
+            buf[0:4] = b"\x7fFIH"
+            buf[5] = signed_byte
+            struct.pack_into("<Q", buf, 0x10, 0x10000)
+            struct.pack_into("<Q", buf, 0x20, sb_off)
+            struct.pack_into("<Q", buf, 0x28, 0x10000)
+            struct.pack_into("<Q", buf, 0x58, cnt_off)
+            struct.pack_into("<Q", buf, 0x60, 0x10000)
+
+            struct.pack_into("<QQ", buf, sb_off, 2, 0x20130315)
+            struct.pack_into("<H", buf, sb_off + 0x1C, 0x000D)
+            struct.pack_into("<Q", buf, sb_off + 0x20, 0x10000)
+            seed = b"PPRPLAIN-NOAUTH!" if plain else bytes(range(0x10, 0x20))
+            buf[sb_off + 0x370 : sb_off + 0x380] = seed
+
+            buf[cnt_off : cnt_off + 4] = b"\x7fCNT"
+            struct.pack_into(">I", buf, cnt_off + 0x10, 1)
+            struct.pack_into(">I", buf, cnt_off + 0x18, table_off)
+            cid48 = cid.encode("ascii") + b"\x00" * 12
+            buf[cnt_off + 0x40 : cnt_off + 0x70] = cid48
+
+            struct.pack_into(">I", buf, cnt_off + table_off + 0x00, 0x00000010)
+            struct.pack_into(">I", buf, cnt_off + table_off + 0x10, entry_data_off)
+            struct.pack_into(">I", buf, cnt_off + table_off + 0x14, 0x60)
+
+            if valid_passcode:
+                msg = (
+                    hashlib.sha3_256(b"\x00\x00\x00\x01").digest()
+                    + hashlib.sha3_256(cid48).digest()
+                    + b"0" * 32
+                )
+                ekpfs = hashlib.sha3_256(msg).digest()
+                verifier = bytes(a ^ b for a, b in zip(hashlib.sha3_256(ekpfs).digest(), ekpfs))
+            else:
+                verifier = b"\xaa" * 32
+            buf[cnt_off + entry_data_off + 0x40 : cnt_off + entry_data_off + 0x60] = verifier
+
+            with open(path, "wb") as fp:
+                fp.write(buf)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p_retail = os.path.join(tmp, "retail.pkg")
+            p_aes = os.path.join(tmp, "aes.pkg")
+            p_bad = os.path.join(tmp, "bad_pass.pkg")
+            p_plain = os.path.join(tmp, "plain.pkg")
+
+            build_ps5_pkg(p_retail, 0x80, "EP1004-PPSA38500_00-00000000PREORDER", False, False)
+            build_ps5_pkg(p_aes, 0x00, "EP1004-PPSA38500_00-DEBUGAES00000001", False, True)
+            build_ps5_pkg(p_bad, 0x00, "EP1004-PPSA38500_00-CUSTOMPW00000002", False, False)
+            build_ps5_pkg(p_plain, 0x00, "EP1004-PPSA38500_00-DEBUGPLN00000003", True, True)
+
+            r_retail = inspect_ac_pkg.inspect_pkg(p_retail)
+            self.assertEqual(r_retail.kind, "ps5_retail_encrypted")
+            self.assertEqual(r_retail.fih_signed_byte, 0x80)
+            self.assertTrue(r_retail.outer_pfs_encrypted)
+            self.assertEqual(r_retail.content_id, "EP1004-PPSA38500_00-00000000PREORDER")
+            self.assertEqual(r_retail.entitlement_id, "00000000PREORDER")
+
+            r_aes = inspect_ac_pkg.inspect_pkg(p_aes)
+            self.assertEqual(r_aes.kind, "ps5_debug_aes_xts")
+            self.assertTrue(r_aes.outer_pfs_encrypted)
+            self.assertTrue(r_aes.default_passcode_ok)
+            self.assertEqual(len(r_aes.xts_tweak_key_hex), 32)
+            self.assertEqual(len(r_aes.xts_data_key_hex), 32)
+
+            r_bad = inspect_ac_pkg.inspect_pkg(p_bad)
+            self.assertEqual(r_bad.kind, "ps5_debug_aes_xts")
+            self.assertFalse(r_bad.default_passcode_ok)
+            self.assertIsNone(r_bad.xts_data_key_hex)
+
+            r_plain = inspect_ac_pkg.inspect_pkg(p_plain)
+            self.assertEqual(r_plain.kind, "ps5_debug_plain")
+            self.assertFalse(r_plain.outer_pfs_encrypted)
+
+            ini = inspect_ac_pkg.format_dlc_emu_ini([r_retail, r_retail])
+            self.assertEqual(ini.count("[EP1004-PPSA38500_00-00000000PREORDER]"), 1)
+            self.assertIn("entitlement=00000000PREORDER", ini)
+            self.assertIn("type=PSAL", ini)
+
+    def test_log_analyzer_captures_addcont_pkg_and_erofs_lines(self):
+        sample = [
+            "[+0000200ms][dlc_daemon][DEBUG] PPSA38500: addcont pkg -> EP1004-PPSA38500_00-00000000PREORDER kind=ps5_retail_encrypted fih_signed=0x80 sb_mode=0x000d outer_pfs_enc=1 (/user/addcont/PPSA38500/00000000PREORDER/ac.pkg)",
+            "[+0000210ms][dlc_daemon][WARN] overlay skipped for PPSA38500 in /mnt/sandbox/PPSA38500_000/app0: app0 is read-only (EROFS); staying on Layer 1 native path",
+        ]
+        s = analyze_logs.summarize_lines(sample)
+        self.assertEqual(len(s["layer2_mounts"]), 2)
+        self.assertEqual(len(s["errors"]), 1)
 
 
 if __name__ == "__main__":
