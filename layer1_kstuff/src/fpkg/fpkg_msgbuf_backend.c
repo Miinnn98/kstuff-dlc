@@ -451,10 +451,10 @@ static int alias_install_1423(const struct fpkg_msgbuf_address_profile *profile,
         return FPKG_PATCH_FAILURE;
 
     if (mapped) {
-        klog_printf("kstuff-ng: fpkg: alias-1423 worker still mapped, race the gate only\n");
+        kstuff_klog_and_file_printf("kstuff-ng: fpkg: alias-1423 worker still mapped, race the gate only\n");
     } else {
         /* From here on A53 page tables are mutated: any failure needs a reboot. */
-        klog_printf("kstuff-ng: fpkg: alias-1423 race R-X L2[0x1C9] -> 0x%llx and L2[0x1CC] -> 0x%llx\n",
+        kstuff_klog_and_file_printf("kstuff-ng: fpkg: alias-1423 race R-X L2[0x1C9] -> 0x%llx and L2[0x1CC] -> 0x%llx\n",
                     (unsigned long long)ALIAS_1423_EXEC_DESC,
                     (unsigned long long)ALIAS_1423_L2_DISP_DESC);
         if (alias_1423_install_aliases() != 0)
@@ -469,14 +469,14 @@ static int alias_install_1423(const struct fpkg_msgbuf_address_profile *profile,
                            ((uint64_t)profile->firmware << 24) ^
                            0x1423A5A55A5A1423ULL;
     struct fpkg_bootstrap_worker_result reply;
-    klog_printf("kstuff-ng: fpkg: alias-1423 invoke worker via %x/%x\n",
+    kstuff_klog_and_file_printf("kstuff-ng: fpkg: alias-1423 invoke worker via %x/%x\n",
                 (unsigned)ALIAS_1423_EXEC_VA, 0x28U);
     if (a53_transport_alias_invoke_worker_1423(
             records, count, snapshot, sizeof(snapshot), nonce, &reply) != 0) {
-        klog_printf("kstuff-ng: fpkg: [!] alias-1423 worker invocation failed\n");
+        kstuff_klog_and_file_printf("kstuff-ng: fpkg: [!] alias-1423 worker invocation failed\n");
         return FPKG_PATCH_REBOOT_REQUIRED;
     }
-    klog_printf("kstuff-ng: fpkg: alias-1423 worker nonce=%llx marker=0x%08x "
+    kstuff_klog_and_file_printf("kstuff-ng: fpkg: alias-1423 worker nonce=%llx marker=0x%08x "
                 "status=%u index=%u verified=%u publications=%u\n",
                 (unsigned long long)reply.nonce, reply.marker,
                 reply.status, reply.index, reply.verified,
@@ -486,7 +486,7 @@ static int alias_install_1423(const struct fpkg_msgbuf_address_profile *profile,
         fpkg_bootstrap_result_from_worker(&reply);
     if (!fpkg_bootstrap_result_valid(&outcome, count,
                                      FPKG_BOOTSTRAP_MSGBUF_TABLE)) {
-        klog_printf("kstuff-ng: fpkg: [!] alias-1423 worker result invalid\n");
+        kstuff_klog_and_file_printf("kstuff-ng: fpkg: [!] alias-1423 worker result invalid\n");
         if (stopped)
             *stopped = outcome;
         return FPKG_PATCH_REBOOT_REQUIRED;

@@ -320,7 +320,7 @@ _Static_assert(
 
 enum { SHARED_FSELF_P3_CTX_SLOTS = 64 };
 
-enum { SHARED_FSELF_P3_TRACE_SLOTS = 128, SHARED_FSELF_P3_HDR_BACKUP = 0x6a0 };
+enum { SHARED_FSELF_P3_TRACE_SLOTS = 512, SHARED_FSELF_P3_HDR_BACKUP = 0x6a0 };
 
 /* "auth sm sx" HELD, or shadow sleepers without a holder, for longer than this is reported as stuck. */
 #define KSTUFF_FSELF_P3_STUCK_MS 1000
@@ -447,7 +447,7 @@ enum {
     SHARED_IOCTL_COM_TRACK_CAP = 128,
 };
 
-enum { SHARED_AREA_SIZE = 24576 };
+enum { SHARED_AREA_SIZE = 32768 };
 _Static_assert(SHARED_AREA_SIZE <= 32768 && (SHARED_AREA_SIZE & 4095) == 0,
                "SHARED_AREA_SIZE must be page-aligned and fit in the comparison_table slack");
 

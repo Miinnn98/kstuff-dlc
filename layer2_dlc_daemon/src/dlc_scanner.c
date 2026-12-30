@@ -98,8 +98,13 @@ int dlc_scan_file_for_ids(const char *path, dlc_manifest_t *manifest) {
         return -1;
     }
 
-    enum { CHUNK = 65536, OVERLAP = DLC_CONTENT_ID_LEN };
-    uint8_t *buf = malloc(CHUNK + OVERLAP);
+    enum { FAST_CHUNK = 1048576, FALLBACK_CHUNK = 65536, OVERLAP = DLC_CONTENT_ID_LEN };
+    size_t chunk = FAST_CHUNK;
+    uint8_t *buf = malloc(chunk + OVERLAP);
+    if (!buf) {
+        chunk = FALLBACK_CHUNK;
+        buf = malloc(chunk + OVERLAP);
+    }
     if (!buf) {
         fclose(fp);
         return -1;
@@ -108,7 +113,10 @@ int dlc_scan_file_for_ids(const char *path, dlc_manifest_t *manifest) {
     int total_added = 0;
 
     for (;;) {
-        size_t n = fread(buf + carry, 1, CHUNK, fp);
+        if (manifest->count >= DLC_MAX_ENTRIES) {
+            break;
+        }
+        size_t n = fread(buf + carry, 1, chunk, fp);
         if (n == 0) {
             break;
         }
@@ -116,6 +124,9 @@ int dlc_scan_file_for_ids(const char *path, dlc_manifest_t *manifest) {
         int added = dlc_scan_buffer_for_ids(buf, total, manifest->title_id, manifest);
         if (added > 0) {
             total_added += added;
+        }
+        if (n < chunk) {
+            break;
         }
         if (total >= OVERLAP) {
             memmove(buf, buf + total - OVERLAP, OVERLAP);
@@ -246,7 +257,10 @@ static size_t count_regular_files(const char *dir) {
     return count;
 }
 
-static int copy_file_chunked(const char *src, const char *dst) {
+static int copy_file_chunked(const char *src, const char *dst, uint8_t *buf, size_t buf_cap) {
+    if (!buf || buf_cap == 0) {
+        return -1;
+    }
     FILE *in = fopen(src, "rb");
     if (!in) {
         return -1;
@@ -256,25 +270,17 @@ static int copy_file_chunked(const char *src, const char *dst) {
         fclose(in);
         return -1;
     }
-    enum { COPY_BUF = 65536 };
-    uint8_t *buf = malloc(COPY_BUF);
-    if (!buf) {
-        fclose(in);
-        fclose(out);
-        unlink(dst);
-        return -1;
-    }
 
     int status = 0;
     for (;;) {
-        size_t nr = fread(buf, 1, COPY_BUF, in);
+        size_t nr = fread(buf, 1, buf_cap, in);
         if (nr > 0) {
             if (fwrite(buf, 1, nr, out) != nr) {
                 status = -1;
                 break;
             }
         }
-        if (nr < COPY_BUF) {
+        if (nr < buf_cap) {
             if (ferror(in)) {
                 status = -1;
             }
@@ -282,7 +288,6 @@ static int copy_file_chunked(const char *src, const char *dst) {
         }
     }
 
-    free(buf);
     if (fclose(out) != 0) {
         status = -1;
     }
@@ -298,6 +303,18 @@ static int copy_dir_regular_files(const char *src_dir, const char *dst_dir, size
     if (!d) {
         return -1;
     }
+    enum { COPY_BUF = 262144, COPY_BUF_FALLBACK = 65536 };
+    size_t buf_cap = COPY_BUF;
+    uint8_t *buf = malloc(buf_cap);
+    if (!buf) {
+        buf_cap = COPY_BUF_FALLBACK;
+        buf = malloc(buf_cap);
+    }
+    if (!buf) {
+        closedir(d);
+        return -1;
+    }
+
     size_t copied = 0;
     int status = 0;
     struct dirent *ent;
@@ -317,12 +334,13 @@ static int copy_dir_regular_files(const char *src_dir, const char *dst_dir, size
             status = -1;
             break;
         }
-        if (copy_file_chunked(src, dst) != 0) {
+        if (copy_file_chunked(src, dst, buf, buf_cap) != 0) {
             status = -1;
             break;
         }
         copied++;
     }
+    free(buf);
     closedir(d);
     if (copied_out) {
         *copied_out = copied;

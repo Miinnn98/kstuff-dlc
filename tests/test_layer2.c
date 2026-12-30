@@ -24,6 +24,7 @@ typedef struct {
     char unmounted_order[OVERLAY_MAX_MOUNTS][DLC_PATH_MAX];
     char last_src[DLC_PATH_MAX];
     char last_dst[DLC_PATH_MAX];
+    char already_mounted_path[DLC_PATH_MAX];
     char ini_path[DLC_PATH_MAX];
     char ini_data[4096];
 } mock_ops_ctx_t;
@@ -336,6 +337,74 @@ static void test_debug_logger_file_and_rotation(void) {
     unlink(rot_path);
 }
 
+static int mock_is_mounted(const char *dst_path, void *ctx) {
+    mock_ops_ctx_t *m = (mock_ops_ctx_t *)ctx;
+    if (!m || !dst_path || m->already_mounted_path[0] == '\0') {
+        return 0;
+    }
+    return strcmp(dst_path, m->already_mounted_path) == 0 ? 1 : 0;
+}
+
+static void test_nullfs_mount_guard_and_selective_rollback(void) {
+    assert(dlc_is_exact_nullfs_mount("nullfs",
+                                     "/mnt/sandbox/PPSA01234_000/app0/sce_module",
+                                     "/mnt/sandbox/PPSA01234_000/app0/sce_module") == 1);
+    assert(dlc_is_exact_nullfs_mount("nullfs",
+                                     "/mnt/sandbox/PPSA01234_000/app0/sce_module/",
+                                     "/mnt/sandbox/PPSA01234_000/app0/sce_module") == 1);
+    assert(dlc_is_exact_nullfs_mount("nullfs",
+                                     "/mnt/sandbox/PPSA01234_000/app0",
+                                     "/mnt/sandbox/PPSA01234_000/app0/sce_module") == 0);
+    assert(dlc_is_exact_nullfs_mount("pfs",
+                                     "/mnt/sandbox/PPSA01234_000/app0/sce_module",
+                                     "/mnt/sandbox/PPSA01234_000/app0/sce_module") == 0);
+
+    dlc_manifest_t manifest;
+    memset(&manifest, 0, sizeof(manifest));
+    snprintf(manifest.title_id, sizeof(manifest.title_id), "PPSA01234");
+    snprintf(manifest.sandbox_app0, sizeof(manifest.sandbox_app0), "/mnt/sandbox/PPSA01234_000/app0");
+    snprintf(manifest.dlc_emu_sprx_dir, sizeof(manifest.dlc_emu_sprx_dir), "/data/kstuff-dlc/sprx");
+
+    dlc_entry_t e;
+    memset(&e, 0, sizeof(e));
+    snprintf(e.content_id, sizeof(e.content_id), "UP0001-PPSA01234_00-ADDCONT000000001");
+    snprintf(e.entitlement_id, sizeof(e.entitlement_id), "ADDCONT000000001");
+    snprintf(e.mount_dir, sizeof(e.mount_dir), "/data/dlc/PPSA01234/addcont0");
+    e.format = DLC_FMT_FOLDER_OVERLAY;
+    assert(dlc_manifest_add_entry(&manifest, &e) == 0);
+
+    overlay_plan_t plan;
+    assert(dlc_build_overlay_plan(&manifest, &plan) == 0);
+    assert(plan.mount_count == 2);
+
+    mock_ops_ctx_t ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    snprintf(ctx.already_mounted_path, sizeof(ctx.already_mounted_path),
+             "%s", plan.mounts[0].dst_path);
+    ctx.fail_on_write = 1;
+
+    dlc_apply_ops_t ops = {
+        .mount_nullfs = mock_mount_nullfs,
+        .unmount_nullfs = mock_unmount_nullfs,
+        .write_file_atomic = mock_write_atomic,
+        .is_mounted = mock_is_mounted,
+        .ctx = &ctx,
+    };
+    assert(dlc_apply_overlay_plan_with_ops(&manifest, &plan, &ops) == -1);
+    assert(ctx.mount_calls == 1);
+    assert(strcmp(ctx.last_dst, plan.mounts[1].dst_path) == 0);
+    assert(ctx.unmount_calls == 1);
+    assert(strcmp(ctx.unmounted_order[0], plan.mounts[1].dst_path) == 0);
+
+    ctx.fail_on_write = 0;
+    ctx.mount_calls = 0;
+    ctx.unmount_calls = 0;
+    assert(dlc_apply_overlay_plan_with_ops(&manifest, &plan, &ops) == 0);
+    assert(ctx.mount_calls == 1);
+    assert(ctx.unmount_calls == 0);
+    assert(strstr(ctx.ini_data, "UP0001-PPSA01234_00-ADDCONT000000001") != NULL);
+}
+
 int main(void) {
     test_content_id_validation_and_scan();
     test_param_json_parser();
@@ -343,6 +412,7 @@ int main(void) {
     test_merged_sce_module_staging_and_cleanup();
     test_ini_preset_loader_and_preservation();
     test_debug_logger_file_and_rotation();
+    test_nullfs_mount_guard_and_selective_rollback();
     printf("test_layer2: all C unit tests passed\n");
     return 0;
 }

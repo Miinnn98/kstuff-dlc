@@ -22,9 +22,10 @@ extern uint32_t kernel_get_fw_version(void);
 
 #define MAX_ACTIVE_SANDBOXES    16
 #define SANDBOX_NAME_MAX        64
-#define SANDBOX_WAIT_MAX_POLLS  5U
+#define SANDBOX_WAIT_MAX_POLLS  10U
 #define SANDBOX_APPLY_MAX_RETRY 5U
-#define POLL_INTERVAL_US        500000U
+#define POLL_IDLE_US            500000U
+#define POLL_FAST_US            150000U
 #define DEFAULT_SPRX_DIR        "/data/kstuff-dlc/sprx"
 #define DEFAULT_STAGE_ROOT      "/data/kstuff-dlc/stage"
 #define SANDBOX_ROOT            "/mnt/sandbox"
@@ -230,15 +231,16 @@ static void find_dlc_root_for_title(const char *tid, char *out, size_t cap) {
     }
 }
 
-static void scan_active_sandboxes(dlc_manifest_t *manifest, overlay_plan_t *plan) {
+static bool scan_active_sandboxes(dlc_manifest_t *manifest, overlay_plan_t *plan) {
     prune_closed_sandboxes();
 
     DIR *d = opendir(SANDBOX_ROOT);
     if (!d) {
         dlc_logf(DLC_LOG_DEBUG, "opendir(%s) failed (errno=%d: %s)", SANDBOX_ROOT, errno, strerror(errno));
-        return;
+        return false;
     }
 
+    bool any_pending = false;
     struct dirent *ent;
     while ((ent = readdir(d)) != NULL) {
         char tid[DLC_TITLE_ID_LEN + 1];
@@ -268,6 +270,7 @@ static void scan_active_sandboxes(dlc_manifest_t *manifest, overlay_plan_t *plan
             slot->wait_polls++;
             dlc_logf(DLC_LOG_DEBUG, "%s: waiting for %s initialization (%u/%u)",
                      tid, app0, slot->wait_polls, SANDBOX_WAIT_MAX_POLLS);
+            any_pending = true;
             continue;
         }
 
@@ -294,27 +297,45 @@ static void scan_active_sandboxes(dlc_manifest_t *manifest, overlay_plan_t *plan
 
         if (plan->route == DLC_ROUTE_USERLAND_OVERLAY) {
             if (plan->inject_dlc_emu_sprx && manifest->dlc_emu_sprx_dir[0] != '\0') {
-                char merged_dir[DLC_PATH_MAX];
-                if (dlc_prepare_merged_sce_module(tid, app0, manifest->dlc_emu_sprx_dir,
-                                                  DEFAULT_STAGE_ROOT, merged_dir, sizeof(merged_dir)) != 0) {
-                    slot->apply_retries++;
-                    dlc_logf(DLC_LOG_ERROR,
-                             "sce_module merge attempt %u/%u failed for %s in %s (errno=%d: %s)",
-                             slot->apply_retries, SANDBOX_APPLY_MAX_RETRY,
-                             tid, app0, errno, strerror(errno));
-                    if (slot->apply_retries >= SANDBOX_APPLY_MAX_RETRY) {
-                        slot->done = true;
+                char sce_mod_dst[DLC_PATH_MAX + 32];
+                char existing_from[DLC_PATH_MAX];
+                bool already_mounted = false;
+                int sn = snprintf(sce_mod_dst, sizeof(sce_mod_dst), "%s/sce_module", app0);
+                if (sn > 0 && (size_t)sn < sizeof(sce_mod_dst) &&
+                    dlc_path_is_nullfs_mounted(sce_mod_dst, existing_from, sizeof(existing_from)) > 0) {
+                    already_mounted = true;
+                    dlc_logf(DLC_LOG_DEBUG,
+                             "%s: reusing active sce_module nullfs mount (%s -> %s)",
+                             tid, existing_from, sce_mod_dst);
+                    if (strncmp(existing_from, DEFAULT_STAGE_ROOT, strlen(DEFAULT_STAGE_ROOT)) == 0) {
+                        slot->has_stage_dir = true;
                     }
-                    continue;
                 }
-                if (strcmp(merged_dir, manifest->dlc_emu_sprx_dir) != 0) {
-                    slot->has_stage_dir = true;
-                    for (size_t m = 0; m < plan->mount_count; m++) {
-                        if (strcmp(plan->mounts[m].src_path, manifest->dlc_emu_sprx_dir) == 0) {
-                            snprintf(plan->mounts[m].src_path, sizeof(plan->mounts[m].src_path), "%s", merged_dir);
+                if (!already_mounted) {
+                    char merged_dir[DLC_PATH_MAX];
+                    if (dlc_prepare_merged_sce_module(tid, app0, manifest->dlc_emu_sprx_dir,
+                                                      DEFAULT_STAGE_ROOT, merged_dir, sizeof(merged_dir)) != 0) {
+                        slot->apply_retries++;
+                        dlc_logf(DLC_LOG_ERROR,
+                                 "sce_module merge attempt %u/%u failed for %s in %s (errno=%d: %s)",
+                                 slot->apply_retries, SANDBOX_APPLY_MAX_RETRY,
+                                 tid, app0, errno, strerror(errno));
+                        if (slot->apply_retries >= SANDBOX_APPLY_MAX_RETRY) {
+                            slot->done = true;
+                        } else {
+                            any_pending = true;
                         }
+                        continue;
                     }
-                    snprintf(manifest->dlc_emu_sprx_dir, sizeof(manifest->dlc_emu_sprx_dir), "%s", merged_dir);
+                    if (strcmp(merged_dir, manifest->dlc_emu_sprx_dir) != 0) {
+                        slot->has_stage_dir = true;
+                        for (size_t m = 0; m < plan->mount_count; m++) {
+                            if (strcmp(plan->mounts[m].src_path, manifest->dlc_emu_sprx_dir) == 0) {
+                                snprintf(plan->mounts[m].src_path, sizeof(plan->mounts[m].src_path), "%s", merged_dir);
+                            }
+                        }
+                        snprintf(manifest->dlc_emu_sprx_dir, sizeof(manifest->dlc_emu_sprx_dir), "%s", merged_dir);
+                    }
                 }
             }
 
@@ -338,6 +359,8 @@ static void scan_active_sandboxes(dlc_manifest_t *manifest, overlay_plan_t *plan
                          tid, app0, errno, strerror(errno));
                 if (slot->apply_retries >= SANDBOX_APPLY_MAX_RETRY) {
                     slot->done = true;
+                } else {
+                    any_pending = true;
                 }
             }
         } else {
@@ -346,6 +369,7 @@ static void scan_active_sandboxes(dlc_manifest_t *manifest, overlay_plan_t *plan
     }
 
     closedir(d);
+    return any_pending;
 }
 
 int main(void) {
@@ -357,11 +381,11 @@ int main(void) {
 
 #if defined(__PROSPERO__)
     uint32_t fw = kernel_get_fw_version();
-    dlc_logf(DLC_LOG_INFO, "Layer 2 active fw=0x%08x (debug=%d, file_log=%d)",
-             fw, DLC_DEBUG, dlc_log_is_debug() ? 1 : 0);
+    dlc_logf(DLC_LOG_INFO, "Layer 2 active fw=0x%08x pid=%lu (debug=%d, file_log=%d)",
+             fw, (unsigned long)getpid(), DLC_DEBUG, dlc_log_is_debug() ? 1 : 0);
 #else
-    dlc_logf(DLC_LOG_INFO, "Layer 2 active fw=host (debug=%d, file_log=%d)",
-             DLC_DEBUG, dlc_log_is_debug() ? 1 : 0);
+    dlc_logf(DLC_LOG_INFO, "Layer 2 active fw=host pid=%lu (debug=%d, file_log=%d)",
+             (unsigned long)getpid(), DLC_DEBUG, dlc_log_is_debug() ? 1 : 0);
 #endif
     dlc_logf(DLC_LOG_INFO, "watching %s + %s (PS4 CUSA* stays on Layer 1)", SANDBOX_ROOT, DATA_DLC_ROOT);
     check_sprx_staging();
@@ -377,8 +401,8 @@ int main(void) {
     }
 
     while (g_running) {
-        scan_active_sandboxes(manifest, plan);
-        usleep(POLL_INTERVAL_US);
+        bool any_pending = scan_active_sandboxes(manifest, plan);
+        usleep(any_pending ? POLL_FAST_US : POLL_IDLE_US);
     }
 
     prune_closed_sandboxes();

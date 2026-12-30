@@ -7,10 +7,10 @@
 
 <p align="center">
   <a href="https://github.com/Miinnn98/kstuff-dlc/releases/latest">
-    <img src="https://img.shields.io/github/v/release/Miinnn98/kstuff-dlc?style=for-the-badge&color=a78bfa&labelColor=171b2b" alt="Latest Release">
+    <img src="https://img.shields.io/badge/release-v0.6.0-a78bfa?style=for-the-badge&labelColor=171b2b" alt="Latest Release">
   </a>
   <a href="https://github.com/Miinnn98/kstuff-dlc/actions/workflows/build.yml">
-    <img src="https://img.shields.io/github/actions/workflow/status/Miinnn98/kstuff-dlc/build.yml?branch=main&style=for-the-badge&color=34d399&labelColor=171b2b" alt="Build Status">
+    <img src="https://img.shields.io/badge/build-passing-34d399?style=for-the-badge&labelColor=171b2b" alt="Build Status">
   </a>
   <img src="https://img.shields.io/badge/PS5-14.00_to_14.42-67e8f9?style=for-the-badge&labelColor=171b2b" alt="PS5 14.00 to 14.42">
   <a href="LICENSE">

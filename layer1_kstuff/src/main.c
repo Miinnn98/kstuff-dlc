@@ -125,6 +125,27 @@ static void p3_relay(const char* fmt, ...)
 #endif
 }
 
+#if KSTUFF_P3_FILE_LOG
+static void p3_file_only(const char* fmt, ...)
+{
+    char line[512];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(line, sizeof(line), fmt, ap);
+    va_end(ap);
+    if(n <= 0)
+        return;
+    if((size_t)n >= sizeof(line))
+        n = sizeof(line) - 1;
+    uint64_t ms = p3_now_ms();
+    char stamped[sizeof(line) + 32];
+    int m = snprintf(stamped, sizeof(stamped), "%lu.%03lu %s",
+                     (unsigned long)(ms / 1000), (unsigned long)(ms % 1000), line);
+    if(m > 0)
+        p3_queue_put(&s_p3_file, stamped, (size_t)m < sizeof(stamped) ? (size_t)m : sizeof(stamped) - 1);
+}
+#endif
+
 void kstuff_klog_and_file_printf(const char* fmt, ...)
 {
     char line[1024];
@@ -198,6 +219,7 @@ static void p3_rotate_if_needed(int* fd_ptr, size_t* written_bytes)
             *written_bytes = (size_t)st.st_size;
             return;
         }
+        (void)fsync(*fd_ptr);
         close(*fd_ptr);
         *fd_ptr = -1;
         *written_bytes = 0;
@@ -215,8 +237,10 @@ static void* p3_writer(void* arg)
     int fd = -1;
     int wrote_banner = 0;
     size_t file_bytes = 0;
+    size_t unsynced_bytes = 0;
     size_t last_len = 0;
     uint64_t last_hb = 0;
+    uint64_t last_fsync = p3_now_ms();
     for(;;)
     {
         usleep(last_len ? 10000 : 100000);
@@ -243,8 +267,23 @@ static void* p3_writer(void* arg)
         size_t len = p3_queue_take(&s_p3_file, batch);
         last_len = len;
         if(!len)
+        {
+            if(fd >= 0 && unsynced_bytes > 0 && now - last_fsync >= 2000)
+            {
+                uint64_t start = p3_now_ms();
+                fsync(fd);
+                last_fsync = p3_now_ms();
+                unsynced_bytes = 0;
+                uint64_t took = last_fsync - start;
+                if(took >= 1000)
+                    p3_relay("kstuff-ng: DIAG P3 fsync slow ms=%lu bytes=0\n", (unsigned long)took);
+            }
             continue;
+        }
+        size_t prev_bytes = file_bytes;
         p3_rotate_if_needed(&fd, &file_bytes);
+        if(fd < 0 && prev_bytes > 0)
+            unsynced_bytes = 0;
         if(fd < 0)
         {
             fd = open(P3_LOG_PATH, O_WRONLY | O_CREAT | O_APPEND, 0644);
@@ -263,7 +302,10 @@ static void* p3_writer(void* arg)
                     {
                         ssize_t bw = write(fd, banner, (size_t)bn);
                         if(bw > 0)
+                        {
                             file_bytes += (size_t)bw;
+                            unsynced_bytes += (size_t)bw;
+                        }
                     }
                     wrote_banner = 1;
                 }
@@ -271,15 +313,24 @@ static void* p3_writer(void* arg)
         }
         if(fd < 0)
             continue;
-        uint64_t start = p3_now_ms();
         ssize_t nw = write(fd, batch, len);
         if(nw > 0)
+        {
             file_bytes += (size_t)nw;
-        fsync(fd);
+            unsynced_bytes += (size_t)nw;
+        }
         __atomic_add_fetch(&s_p3_file.drained, 1, __ATOMIC_RELAXED);
-        uint64_t took = p3_now_ms() - start;
-        if(took >= 1000)
-            p3_relay("kstuff-ng: DIAG P3 fsync slow ms=%lu bytes=%lu\n", (unsigned long)took, (unsigned long)len);
+        uint64_t after_write = p3_now_ms();
+        if(unsynced_bytes >= 65536 || after_write - last_fsync >= 2000)
+        {
+            uint64_t start = after_write;
+            fsync(fd);
+            last_fsync = p3_now_ms();
+            unsynced_bytes = 0;
+            uint64_t took = last_fsync - start;
+            if(took >= 1000)
+                p3_relay("kstuff-ng: DIAG P3 fsync slow ms=%lu bytes=%lu\n", (unsigned long)took, (unsigned long)len);
+        }
     }
     return 0;
 }
@@ -305,10 +356,24 @@ static int p3_drain_trace(const struct kstuff_fself_p3* p3, uint64_t* seen)
     for(; *seen < end; ++*seen)
     {
         const struct kstuff_fself_p3_event* ev = &p3->trace[*seen % SHARED_FSELF_P3_TRACE_SLOTS];
+        const char* site = ev->site < sizeof(sites) / sizeof(sites[0]) ? sites[ev->site] : "?";
+        const char* out = ev->outcome < sizeof(outcomes) / sizeof(outcomes[0]) ? outcomes[ev->outcome] : "?";
+#if KSTUFF_P3_FILE_LOG
+        // Route routine per-block telemetry solely to kstuff_p3.log so klog does not drop critical events.
+        const int urgent = (ev->outcome == 2 /* denied */)
+                        || (ev->outcome == 6 /* stuck */)
+                        || (ev->outcome == 7 /* strand */)
+                        || (ev->outcome == 4 /* return */ && ev->value != 0);
+        if(urgent)
+            p3_relay("kstuff-ng: DIAG P3 ev %lu t=%u %s %s id=%u n=%u v=0x%x\n", (unsigned long)*seen,
+                     ev->tsc, site, out, ev->id, ev->count, ev->value);
+        else
+            p3_file_only("kstuff-ng: DIAG P3 ev %lu t=%u %s %s id=%u n=%u v=0x%x\n", (unsigned long)*seen,
+                         ev->tsc, site, out, ev->id, ev->count, ev->value);
+#else
         p3_relay("kstuff-ng: DIAG P3 ev %lu t=%u %s %s id=%u n=%u v=0x%x\n", (unsigned long)*seen,
-                 ev->tsc, ev->site < sizeof(sites) / sizeof(sites[0]) ? sites[ev->site] : "?",
-                 ev->outcome < sizeof(outcomes) / sizeof(outcomes[0]) ? outcomes[ev->outcome] : "?",
-                 ev->id, ev->count, ev->value);
+                 ev->tsc, site, out, ev->id, ev->count, ev->value);
+#endif
     }
     return 1;
 }

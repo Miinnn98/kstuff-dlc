@@ -1595,7 +1595,7 @@ static int coredump_task_layout_known(void) {
 
 /* FINISH zeroes the state, and a task still queued then would start a new coredump, so require the queue to stay empty first. */
 static int wait_coredump_task_idle(void) {
-    enum { IDLE_MS = 100, MAX_MS = 2000 };
+    enum { IDLE_MS = 25, MAX_MS = 2000 };
     for (int idle = 0, total = 0; total < MAX_MS; ++total) {
         uint32_t pending = 0;
         if (kread32_checked(g_mp4sc + MP4_TASK_PENDING_OFF, &pending) != 0)
@@ -2968,7 +2968,7 @@ static int a53_transport_alias_send_1423(const void *request,
                     break;
                 }
             } while (alias_1423_now_ms() < end);
-            klog_printf("kstuff-ng: fpkg: alias-1423 race: builder word consumed=%d after %lu ms and %u writes, limit %u ms, copy=0x%x\n",
+            kstuff_klog_and_file_printf("kstuff-ng: fpkg: alias-1423 race: builder word consumed=%d after %lu ms and %u writes, limit %u ms, copy=0x%x\n",
                         consumed, (unsigned long)consumed_ms, writes, spin_ms,
                         (unsigned)KSTUFF_ALIAS_RACE_COPY_SIZE);
         }

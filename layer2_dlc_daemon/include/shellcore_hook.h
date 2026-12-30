@@ -17,8 +17,15 @@ typedef struct {
     int (*mount_nullfs)(const char *src_path, const char *dst_path, bool read_only, void *ctx);
     int (*unmount_nullfs)(const char *dst_path, void *ctx);
     int (*write_file_atomic)(const char *dst_path, const void *data, size_t size, void *ctx);
+    int (*is_mounted)(const char *dst_path, void *ctx);
     void *ctx;
 } dlc_apply_ops_t;
+
+/* Pure helper for exact nullfs mountpoint matching (normalizes trailing slash). */
+int dlc_is_exact_nullfs_mount(const char *fstypename, const char *mntonname, const char *target_path);
+
+/* Returns 1 if `path` is already an active nullfs mountpoint (copying source into `out_from`), 0 if not. */
+int dlc_path_is_nullfs_mounted(const char *path, char *out_from, size_t out_cap);
 
 /* Build FreeBSD nmount(2) key/value pairs for a nullfs overlay mount. */
 int dlc_build_nullfs_spec(const overlay_mount_t *m, nullfs_mount_spec_t *spec);

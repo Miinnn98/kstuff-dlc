@@ -108,8 +108,14 @@ class TestKstuffDlc(unittest.TestCase):
         self.assertIn("prune_closed_sandboxes", main_c)
         self.assertIn("dlc_unmount_overlay_paths", main_c)
         self.assertIn("app0_is_ready", main_c)
+        self.assertIn("dlc_path_is_nullfs_mounted", main_c)
+        self.assertIn("POLL_FAST_US", main_c)
         self.assertIn("signal(SIGPIPE, SIG_IGN)", main_c)
         self.assertIn("signal(SIGPIPE, SIG_IGN)", launcher_c)
+
+        with open(os.path.join(REPO_ROOT, "layer1_kstuff/src/uelf/shared_area.h"), encoding="utf-8") as fp:
+            sa_h = fp.read()
+        self.assertIn("SHARED_FSELF_P3_TRACE_SLOTS = 512", sa_h)
 
     def test_content_id_pattern(self):
         self.assertRegex("UP0001-PPSA01234_00-DLC0000000000001", CONTENT_ID_RE)
@@ -150,6 +156,7 @@ class TestKstuffDlc(unittest.TestCase):
         sample = [
             "=== kstuff session start fw=0x14400005 (KSTUFF_P3_FILE_LOG=1) ===",
             "409.485 kstuff-ng: DIAG P3 writer hb stage=p2 for_ms=10107 iter=2 klog_busy_ms=0",
+            "798.241 kstuff-ng: DIAG P3 writer hb stage=probe for_ms=8956 iter=4291 klog_busy_ms=0",
             "419.500 kstuff-ng: fpkg: install_patch finished rc=0 key_hook=1 elapsed_ms=10100",
             "432.595 kstuff-ng: DIAG P3 trace lost 16 events",
             "580.200 kstuff-ng: DIAG P3 alive ms=580200 acquired=10843 trace=5411 mblk=1021 blk=2841 live=0 klog_out=2156 klog_drop=3333 file_out=249 file_drop=1949",
@@ -161,7 +168,7 @@ class TestKstuffDlc(unittest.TestCase):
         self.assertEqual(s["sessions"], 1)
         self.assertEqual(len(s["errors"]), 1)
         self.assertIn("sce_module merge attempt", s["errors"][0])
-        self.assertEqual(len(s["layer1_drops_stalls"]), 3)
+        self.assertEqual(len(s["layer1_drops_stalls"]), 4)
         self.assertEqual(len(s["layer1_fpkg"]), 1)
 
 

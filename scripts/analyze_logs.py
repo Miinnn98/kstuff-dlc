@@ -32,7 +32,7 @@ MOUNT_RE = re.compile(
     r"(?:applied overlay for|nmount\([^\)]+\)\s+ok|wrote\s+[^\r\n]+dlc_emu\.ini|encrypted_self=1|sprx staging dir[^\r\n]+|merged\s+\d+\s+original[^\r\n]+)"
 )
 STALL_RE = re.compile(
-    r"(?:DIAG P3 trace lost \d+ events|DIAG P3 fsync slow[^\r\n]*|stage=p2 for_ms=(\d{4,})[^\r\n]*|file_drop=([1-9]\d*)[^\r\n]*)"
+    r"(?:DIAG P3 trace lost \d+ events|DIAG P3 fsync slow[^\r\n]*|stage=(?!sleep)[a-z0-9_]+ for_ms=(?:[2-9]\d{3}|\d{5,})[^\r\n]*|file_drop=([1-9]\d*)[^\r\n]*)"
 )
 
 
