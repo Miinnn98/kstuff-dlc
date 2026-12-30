@@ -1341,10 +1341,14 @@ static int fpkg_install_key_hook(const struct fpkg_context *ctx,
                                  const struct fpkg_bootstrap_record *patch,
                                  int present) {
     const enum fpkg_key_pass last = present ? FPKG_KEY_VERIFY : FPKG_KEY_INSTALL;
+    int rc = FPKG_PATCH_SUCCESS_KEYED;
     for (enum fpkg_key_pass pass = FPKG_KEY_INSTALL; pass <= last; pass++) {
         struct fpkg_bootstrap_record records[FPKG_BOOTSTRAP_RECORD_COUNT];
         struct fpkg_bootstrap_result stopped = {0};
         fpkg_key_records(ctx, patch, pass, records);
+        if (ctx->transport->set_keep_gate)
+            ctx->transport->set_keep_gate(ctx->transport->context,
+                                          pass < last);
         const int result = ctx->transport->run_bootstrap(
             ctx->transport->context, records, FPKG_BOOTSTRAP_RECORD_COUNT,
             &stopped, present ? ctx->transport->has_time_present
@@ -1353,17 +1357,23 @@ static int fpkg_install_key_hook(const struct fpkg_context *ctx,
             continue;
         fpkg_log_stop(ctx, "A53 key hook run stopped", records, &stopped);
         if (present && (result == FPKG_PATCH_FAILURE ||
-                        result == FPKG_PATCH_NO_REPLY))
-            return FPKG_PATCH_FAILURE;
+                        result == FPKG_PATCH_NO_REPLY)) {
+            rc = FPKG_PATCH_FAILURE;
+            break;
+        }
         if (!present && fpkg_key_unconnected(result, &stopped)) {
             fpkg_logf(ctx, "[!] A53 key hook not installed: encrypted FPKGs stay off; the normal FPKG patch is in place");
-            return FPKG_PATCH_SUCCESS;
+            rc = FPKG_PATCH_SUCCESS;
+            break;
         }
         fpkg_criticalf(ctx, "[!] CRITICAL FPKG install error: the A53 key hook state is unknown (pass %d, status %u, record %u); reboot is required",
                        (int)pass, stopped.status, stopped.index);
-        return FPKG_PATCH_REBOOT_REQUIRED;
+        rc = FPKG_PATCH_REBOOT_REQUIRED;
+        break;
     }
-    return FPKG_PATCH_SUCCESS_KEYED;
+    if (ctx->transport->set_keep_gate)
+        ctx->transport->set_keep_gate(ctx->transport->context, 0);
+    return rc;
 }
 
 static int fpkg_install_bootstrap(const struct fpkg_context *ctx,
@@ -1416,8 +1426,12 @@ static int fpkg_install_bootstrap(const struct fpkg_context *ctx,
     }
     if (ctx->key_hook) {
         struct fpkg_bootstrap_result stopped = {0};
+        if (ctx->transport->set_keep_gate)
+            ctx->transport->set_keep_gate(ctx->transport->context, 1);
         const int installed = ctx->transport->run_bootstrap(
             ctx->transport->context, records, count, &stopped, NULL);
+        if (ctx->transport->set_keep_gate)
+            ctx->transport->set_keep_gate(ctx->transport->context, 0);
         if (installed == FPKG_PATCH_SUCCESS)
             return fpkg_install_key_hook(ctx, records, 0);
         /* The plan wants the stock word at dispatch_va. If only that differs,

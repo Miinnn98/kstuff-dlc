@@ -50,6 +50,7 @@ fpkg_msgbuf_blob_start:
     b.lo .Linvalidate_request
     dsb sy
     ldp w10, w11, [x20, #8]
+    and w10, w10, #~1
     movz w9, #(FPKG_BOOTSTRAP_DECI_MAGIC & 0xffff)
     movk w9, #(FPKG_BOOTSTRAP_DECI_MAGIC >> 16), lsl #16
     cmp w10, w9
@@ -180,6 +181,10 @@ fpkg_msgbuf_blob_start:
 
 .Lfinish:
     mov w12, #2               /* No restore words: hook stays live. */
+    cbnz w15, .Ldo_restore
+    ldr w10, [x20, #8]
+    tbnz w10, #0, .Lreport
+.Ldo_restore:
     adr x8, .Lworker_config
     ldr w6, [x8, #12]
     cbz w6, .Lreport

@@ -500,10 +500,18 @@ int dlc_scan_title_dirs(const char *title_id,
         char eboot[DLC_PATH_MAX];
         int en = snprintf(eboot, sizeof(eboot), "%.*s/eboot.bin", DLC_PATH_MAX - 16, app_root);
         if (en > 0 && (size_t)en < sizeof(eboot) && file_exists(eboot)) {
-            bool encrypted_self = is_ps5_self_magic(eboot);
-            int found = dlc_scan_file_for_ids(eboot, manifest);
-            dlc_logf(DLC_LOG_DEBUG, "%s: scanned %s (encrypted_self=%d) -> %d Content ID(s)",
-                     manifest->title_id, eboot, encrypted_self ? 1 : 0, found);
+            if (manifest->dlc_emu_sprx_dir[0] == '\0' &&
+                (!dlc_root || dlc_root[0] == '\0') &&
+                manifest->count == 0) {
+                dlc_logf(DLC_LOG_DEBUG,
+                         "%s: skipped eboot.bin scan (no dlc_emu .sprx, no dlc_root, no presets)",
+                         manifest->title_id);
+            } else {
+                bool encrypted_self = is_ps5_self_magic(eboot);
+                int found = dlc_scan_file_for_ids(eboot, manifest);
+                dlc_logf(DLC_LOG_DEBUG, "%s: scanned %s (encrypted_self=%d) -> %d Content ID(s)",
+                         manifest->title_id, eboot, encrypted_self ? 1 : 0, found);
+            }
         }
     } else {
         inspect_param_json(NULL, manifest->title_id);

@@ -7,7 +7,7 @@
 
 <p align="center">
   <a href="https://github.com/Miinnn98/kstuff-dlc/releases/latest">
-    <img src="https://img.shields.io/badge/release-v0.6.1-a78bfa?style=for-the-badge&labelColor=171b2b" alt="Latest Release">
+    <img src="https://img.shields.io/badge/release-v0.6.2-a78bfa?style=for-the-badge&labelColor=171b2b" alt="Latest Release">
   </a>
   <a href="https://github.com/Miinnn98/kstuff-dlc/actions/workflows/build.yml">
     <img src="https://img.shields.io/badge/build-passing-34d399?style=for-the-badge&labelColor=171b2b" alt="Build Status">

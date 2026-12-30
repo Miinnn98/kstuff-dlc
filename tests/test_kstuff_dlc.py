@@ -117,6 +117,20 @@ class TestKstuffDlc(unittest.TestCase):
             sa_h = fp.read()
         self.assertIn("SHARED_FSELF_P3_TRACE_SLOTS = 512", sa_h)
 
+        with open(os.path.join(REPO_ROOT, "layer1_kstuff/src/fpkg/fpkg_bootstrap_layout.h"), encoding="utf-8") as fp:
+            layout_h = fp.read()
+        with open(os.path.join(REPO_ROOT, "layer1_kstuff/src/fpkg/fpkg_msgbuf_backend.c"), encoding="utf-8") as fp:
+            backend_c = fp.read()
+        with open(os.path.join(REPO_ROOT, "layer1_kstuff/src/fpkg/fpkg_alias_worker.S"), encoding="utf-8") as fp:
+            worker_s = fp.read()
+        with open(os.path.join(REPO_ROOT, "layer2_dlc_daemon/src/dlc_scanner.c"), encoding="utf-8") as fp:
+            scanner_c = fp.read()
+        self.assertIn("FPKG_BOOTSTRAP_DECI_MAGIC_KEEP_GATE", layout_h)
+        self.assertIn("FPKG_BOOTSTRAP_RESULT_LIVE", layout_h)
+        self.assertIn("set_keep_gate", backend_c)
+        self.assertIn("cbnz w15, .Ldo_restore", worker_s)
+        self.assertIn("skipped eboot.bin scan", scanner_c)
+
     def test_content_id_pattern(self):
         self.assertRegex("UP0001-PPSA01234_00-DLC0000000000001", CONTENT_ID_RE)
         self.assertNotRegex("UP0001-PPSA01234_00-SHORT", CONTENT_ID_RE)

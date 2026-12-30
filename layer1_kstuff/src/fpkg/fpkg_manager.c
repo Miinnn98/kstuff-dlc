@@ -662,7 +662,12 @@ static int install_msgbuf(uint32_t firmware)
                firmware, fpkg_patch_target_name(target));
         return -1;
     }
-    if(a53_transport_initialize(&options))
+    uint64_t init_t0 = monotonic_ms();
+    int init_rc = a53_transport_initialize(&options);
+    uint64_t init_ms = monotonic_ms() >= init_t0 ? monotonic_ms() - init_t0 : 0;
+    kstuff_klog_and_file_printf("kstuff-ng: fpkg: a53_transport_initialize finished rc=%d elapsed_ms=%llu\n",
+                                init_rc, (unsigned long long)init_ms);
+    if(init_rc)
         return install_stage_failed("initialize MSGBUF A53 transport", -1);
     g_key_hook_supported = fpkg_has_key_hook(firmware, target);
     a53_transport_make_fpkg(&transport, 1, firmware);
@@ -717,7 +722,12 @@ static int install_sdbgp(uint32_t system_firmware)
         .target = local_target,
     };
 
-    if(a53_transport_initialize(&options))
+    uint64_t init_t0 = monotonic_ms();
+    int init_rc = a53_transport_initialize(&options);
+    uint64_t init_ms = monotonic_ms() >= init_t0 ? monotonic_ms() - init_t0 : 0;
+    kstuff_klog_and_file_printf("kstuff-ng: fpkg: a53_transport_initialize finished rc=%d elapsed_ms=%llu\n",
+                                init_rc, (unsigned long long)init_ms);
+    if(init_rc)
         return install_stage_failed("initialize grouped SDBGP transport",
                                     -1);
     uint32_t firmware = system_firmware;
@@ -1345,7 +1355,7 @@ static void poll_power_gate_request(struct power_monitor_state *monitor,
         /* The patch is reinstalled on every wake. Resuming apps before that is done could collide with the A53 install. */
         monitor->validation_required = 1;
         if(request == FPKG_RESUME_REQUEST)
-            klog_printf("kstuff-ng: fpkg-resume: no retained FPKG mounts; holding app resume\n");
+            kstuff_klog_and_file_printf("kstuff-ng: fpkg-resume: no retained FPKG mounts; holding app resume\n");
         return;
     }
     if(monitor->resume_mount_count && count != monitor->resume_mount_count)
@@ -1371,7 +1381,7 @@ static void poll_power_gate_request(struct power_monitor_state *monitor,
         return;
     }
     monitor->validation_required = 1;
-    klog_printf("kstuff-ng: fpkg-resume: %s\n",
+    kstuff_klog_and_file_printf("kstuff-ng: fpkg-resume: %s\n",
                 request == FPKG_SUSPEND_CANCEL
                     ? "native suspend failed; restoring FPKG readiness"
                     : "fresh ShellCore request; holding app resume");
@@ -1413,7 +1423,7 @@ static void *power_monitor_main(void *arg)
         int working = system_state_allows_fpkg(state);
         if(state != previous_state)
         {
-            klog_printf("kstuff-ng: fpkg-resume: manager: state=%u pattern=0x%llx\n",
+            kstuff_klog_and_file_printf("kstuff-ng: fpkg-resume: manager: state=%u pattern=0x%llx\n",
                        state, (unsigned long long)pattern);
             previous_state = state;
         }

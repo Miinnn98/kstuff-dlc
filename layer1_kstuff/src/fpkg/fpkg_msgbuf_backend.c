@@ -181,6 +181,14 @@ _Static_assert(ALIAS_1423_DISPATCH_VA + ALIAS_1423_DISPATCH_LEN ==
 /* Set once this process has mapped the worker. The A53 may still cache it, so
  * only the same bytes may go to that place before the next A53 reset. */
 static int g_alias_worker_mapped;
+static int g_alias_keep_gate;
+static int g_alias_gate_live;
+static uint8_t g_alias_saved_snapshot[ALIAS_1423_DISPATCH_LEN];
+
+static void msgbuf_set_keep_gate(void *context, int keep_gate) {
+    (void)context;
+    g_alias_keep_gate = keep_gate ? 1 : 0;
+}
 
 /* `mapped` says whether an earlier run left its aliases in place.
  * Returns 0, A53_ALIAS_NO_REPLY, or -1 for any other failure. */
@@ -438,41 +446,55 @@ static int alias_install_1423(const struct fpkg_msgbuf_address_profile *profile,
                     invalid_index, (unsigned long)records[invalid_index].address);
         return FPKG_PATCH_FAILURE;
     }
-    if (out_of_time(has_time, ALIAS_1423_RACE_BUDGET_MS))
-        return FPKG_PATCH_FAILURE;
-    uint8_t snapshot[ALIAS_1423_DISPATCH_LEN];
-    int mapped = 0;
-    int result = alias_1423_read_and_check_stock(snapshot, sizeof(snapshot),
-                                                 &mapped);
-    if (result != 0)
-        return result == A53_ALIAS_NO_REPLY ? FPKG_PATCH_NO_REPLY
-                                            : FPKG_PATCH_FAILURE;
-    if (alias_1423_upload_worker(profile, PLAN_SIZE) != 0)
-        return FPKG_PATCH_FAILURE;
+    const int reusing_live_gate = g_alias_gate_live;
+    const int keep_gate = reusing_live_gate ? 0 : g_alias_keep_gate;
+    g_alias_keep_gate = 0;
 
-    if (mapped) {
-        kstuff_klog_and_file_printf("kstuff-ng: fpkg: alias-1423 worker still mapped, race the gate only\n");
+    uint8_t snapshot[ALIAS_1423_DISPATCH_LEN];
+    if (reusing_live_gate) {
+        /* Pass 1 left the gate mapped with the stock dispatch window saved.
+         * Skip pre-read, upload, alias races, gate race, and out_of_time:
+         * the direct worker call takes ~80 ms and restores stock dispatch. */
+        g_alias_gate_live = 0;
+        memcpy(snapshot, g_alias_saved_snapshot, sizeof(snapshot));
+        kstuff_klog_and_file_printf("kstuff-ng: fpkg: alias-1423 gate kept live, invoking worker directly\n");
     } else {
-        /* From here on A53 page tables are mutated: any failure needs a reboot. */
-        kstuff_klog_and_file_printf("kstuff-ng: fpkg: alias-1423 race R-X L2[0x1C9] -> 0x%llx and L2[0x1CC] -> 0x%llx\n",
-                    (unsigned long long)ALIAS_1423_EXEC_DESC,
-                    (unsigned long long)ALIAS_1423_L2_DISP_DESC);
-        if (alias_1423_install_aliases() != 0)
-            return FPKG_PATCH_REBOOT_REQUIRED;
-        g_alias_worker_mapped = 1;
+        if (out_of_time(has_time, ALIAS_1423_RACE_BUDGET_MS))
+            return FPKG_PATCH_FAILURE;
+        int mapped = 0;
+        int result = alias_1423_read_and_check_stock(snapshot, sizeof(snapshot),
+                                                     &mapped);
+        if (result != 0)
+            return result == A53_ALIAS_NO_REPLY ? FPKG_PATCH_NO_REPLY
+                                                : FPKG_PATCH_FAILURE;
+        if (alias_1423_upload_worker(profile, PLAN_SIZE) != 0)
+            return FPKG_PATCH_FAILURE;
+
+        if (mapped) {
+            kstuff_klog_and_file_printf("kstuff-ng: fpkg: alias-1423 worker still mapped, race the gate only\n");
+        } else {
+            /* From here on A53 page tables are mutated: any failure needs a reboot. */
+            kstuff_klog_and_file_printf("kstuff-ng: fpkg: alias-1423 race R-X L2[0x1C9] -> 0x%llx and L2[0x1CC] -> 0x%llx\n",
+                        (unsigned long long)ALIAS_1423_EXEC_DESC,
+                        (unsigned long long)ALIAS_1423_L2_DISP_DESC);
+            if (alias_1423_install_aliases() != 0)
+                return FPKG_PATCH_REBOOT_REQUIRED;
+            g_alias_worker_mapped = 1;
+        }
+        result = alias_1423_install_gate(mapped, has_time);
+        if (result != FPKG_PATCH_SUCCESS)
+            return result;
     }
-    result = alias_1423_install_gate(mapped, has_time);
-    if (result != FPKG_PATCH_SUCCESS)
-        return result;
 
     const uint64_t nonce = sceKernelReadTsc() ^
                            ((uint64_t)profile->firmware << 24) ^
                            0x1423A5A55A5A1423ULL;
     struct fpkg_bootstrap_worker_result reply;
-    kstuff_klog_and_file_printf("kstuff-ng: fpkg: alias-1423 invoke worker via %x/%x\n",
-                (unsigned)ALIAS_1423_EXEC_VA, 0x28U);
-    if (a53_transport_alias_invoke_worker_1423(
-            records, count, snapshot, sizeof(snapshot), nonce, &reply) != 0) {
+    kstuff_klog_and_file_printf("kstuff-ng: fpkg: alias-1423 invoke worker via %x/%x (keep_gate=%d)\n",
+                (unsigned)ALIAS_1423_EXEC_VA, 0x28U, keep_gate);
+    if (a53_transport_alias_invoke_worker_1423_ex(
+            records, count, snapshot, sizeof(snapshot), nonce, keep_gate,
+            &reply) != 0) {
         kstuff_klog_and_file_printf("kstuff-ng: fpkg: [!] alias-1423 worker invocation failed\n");
         return FPKG_PATCH_REBOOT_REQUIRED;
     }
@@ -484,6 +506,18 @@ static int alias_install_1423(const struct fpkg_msgbuf_address_profile *profile,
     /* The transport accepts only a reply with this nonce and a result marker. */
     const struct fpkg_bootstrap_result outcome =
         fpkg_bootstrap_result_from_worker(&reply);
+    if (keep_gate && reply.marker == FPKG_BOOTSTRAP_RESULT_LIVE) {
+        if (reply.status == 0 && reply.index == count &&
+            reply.verified == count && reply.publications == 3U) {
+            memcpy(g_alias_saved_snapshot, snapshot, sizeof(snapshot));
+            g_alias_gate_live = 1;
+            return FPKG_PATCH_SUCCESS;
+        }
+        kstuff_klog_and_file_printf("kstuff-ng: fpkg: [!] alias-1423 live worker result invalid\n");
+        if (stopped)
+            *stopped = outcome;
+        return FPKG_PATCH_REBOOT_REQUIRED;
+    }
     if (!fpkg_bootstrap_result_valid(&outcome, count,
                                      FPKG_BOOTSTRAP_MSGBUF_TABLE)) {
         kstuff_klog_and_file_printf("kstuff-ng: fpkg: [!] alias-1423 worker result invalid\n");
@@ -713,6 +747,8 @@ int fpkg_msgbuf_enable(struct fpkg_patch_transport *transport,
     transport->context = (void *)profile;
     transport->install_bootstrap = msgbuf_install;
     transport->run_bootstrap = msgbuf_run;
+    transport->set_keep_gate = msgbuf_set_keep_gate;
     transport->bootstrap_write_backend = 0;
+    g_alias_keep_gate = 0;
     return 0;
 }

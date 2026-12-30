@@ -96,6 +96,10 @@ struct fpkg_patch_transport {
                          const struct fpkg_bootstrap_record *records,
                          uint32_t count, struct fpkg_bootstrap_result *result,
                          int (*has_time)(uint32_t ms));
+    /* Optional hint: keep the alias dispatch gate live after a clean run
+     * so an immediate follow-up run skips re-racing the gate. Ignored on
+     * backends without a reusable gate; failures always restore stock. */
+    void (*set_keep_gate)(void *context, int keep_gate);
     /* Whether `ms` are left for optional work. NULL if nobody is waiting. */
     int (*has_time)(uint32_t ms);
     /* The same once the key hook was found in place. Then giving up leaves all

@@ -3135,9 +3135,9 @@ restore:
     return result;
 }
 
-int a53_transport_alias_invoke_worker_1423(
+int a53_transport_alias_invoke_worker_1423_ex(
         const void *records, uint32_t count, const void *snapshot,
-        uint32_t snapshot_size, uint64_t nonce,
+        uint32_t snapshot_size, uint64_t nonce, int keep_gate,
         struct fpkg_bootstrap_worker_result *out) {
     enum { REQ_SIZE = 0x7A8U, PLAN_SIZE = 0x740U,
            RESTORE_OFF = 0x10U + FPKG_BOOTSTRAP_COUNT * 16U,
@@ -3158,7 +3158,8 @@ int a53_transport_alias_invoke_worker_1423(
     cmd[1] = 0x28U + PLAN_SIZE;
     cmd[2] = 0x28U;
     uint8_t *plan = request + 0x68U;
-    uint32_t magic = FPKG_BOOTSTRAP_DECI_MAGIC;
+    uint32_t magic = keep_gate ? FPKG_BOOTSTRAP_DECI_MAGIC_KEEP_GATE
+                               : FPKG_BOOTSTRAP_DECI_MAGIC;
     uint32_t count32 = FPKG_BOOTSTRAP_COUNT;
     memcpy(plan, &nonce, sizeof(nonce));
     memcpy(plan + 8, &magic, sizeof(magic));
@@ -3188,4 +3189,12 @@ int a53_transport_alias_invoke_worker_1423(
 out:
     free(request);
     return result;
+}
+
+int a53_transport_alias_invoke_worker_1423(
+        const void *records, uint32_t count, const void *snapshot,
+        uint32_t snapshot_size, uint64_t nonce,
+        struct fpkg_bootstrap_worker_result *out) {
+    return a53_transport_alias_invoke_worker_1423_ex(
+        records, count, snapshot, snapshot_size, nonce, 0, out);
 }

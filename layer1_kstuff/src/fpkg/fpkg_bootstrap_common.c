@@ -53,7 +53,8 @@ int fpkg_bootstrap_decode_deci_result(
         struct fpkg_bootstrap_worker_result *result) {
     if (!deci || !result || deci->nonce != nonce ||
         (deci->marker != FPKG_BOOTSTRAP_RESULT_MARKER &&
-         deci->marker != FPKG_BOOTSTRAP_RESULT_RESTORED))
+         deci->marker != FPKG_BOOTSTRAP_RESULT_RESTORED &&
+         deci->marker != FPKG_BOOTSTRAP_RESULT_LIVE))
         return -1;
     memset(result, 0, sizeof(*result));
     result->nonce = deci->nonce;
