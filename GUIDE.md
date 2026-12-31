@@ -1,17 +1,21 @@
-# Step-by-Step Guide: Building, Testing, and Collecting Debug Logs (`kstuff-dlc`, PS5 14.00–14.42)
+# Step-by-Step Guide: Building, Testing, and Collecting Debug Logs (`kstuff-dlc`, PS5 1.00–14.42)
 
-This guide explains how to build `kstuff-dlc` (Release and Debug builds), test every DLC format on PlayStation 5 firmware **14.00–14.42**, and collect diagnostic logs for bug fixes.
+This guide explains which release file to use for normal play vs. testing, how to build `kstuff-dlc` from source, how to test every DLC format on PlayStation 5 firmware **1.00–14.42**, and how to collect diagnostic logs for bug reports.
+
+> **Which file do I download from Releases?**
+> - **Normal / Everyday Use**: download **`kstuff-dlc.elf`** (standard build, file logging disabled).
+> - **Testing / Bug Reports**: download **`kstuff-dlc-debug.elf`** (writes `/data/kstuff-dlc.log` and `/data/kstuff_p3.log`).
+> - **Standalone Layers**: `kstuff.elf` (Layer 1 only) or `dlc_daemon.elf` (Layer 2 only).
 
 ---
 
 ## Repository Overview
 
-1. **`layer1_kstuff/`** — Full GPL-3.0 source of Layer 1 (`kstuff.elf`):
-   - PS4 FPKGs & PS4 DLCs (native NPDRM / RifMgr)
-   - PS5 plaintext FPKGs (`PPRPLAIN-NOAUTH!`, native A53)
-   - PS5 AES-XTS encrypted FPKGs (`00..00` passcode, A53 key hook on `14.00–14.42`)
-   - Async `fake<id>.rif/.idx` license restoration on load
-   - Multi-slot P2 cleanup, GC/ASLR poison collision fix, and clean degradation when the key hook worker does not reply on `14.20–14.42`.
+1. **`layer1_kstuff/`** — Full GPL-3.0 source of Layer 1 (`kstuff.elf`, **1.00–14.42**):
+   - PS4 FPKGs & PS4 DLCs (native NPDRM / RifMgr, `1.00–14.42`)
+   - PS5 plaintext FPKGs (`PPRPLAIN-NOAUTH!`, native A53, `1.00–14.42`)
+   - PS5 AES-XTS encrypted FPKGs (`00..00` passcode, A53 key hook on `14.00–14.42` retail)
+   - Safe `KEEP_GATE` chained reuse on `14.20–14.42`, async `fake<id>.rif/.idx` license restoration, multi-slot P2 cleanup, GC/ASLR poison collision fix, and clean degradation when the key hook worker does not reply.
 2. **`layer2_dlc_daemon/`** — Lightweight userland daemon (`dlc_daemon.elf`):
    - Scans `/user/app/<TITLE_ID>`, `/data/dlc/<TITLE_ID>`, and `/mnt/usb0..3/dlc/<TITLE_ID>`
    - Parses `param.json` and scans `eboot.bin` for 36-char Content IDs
@@ -82,7 +86,7 @@ For folder dumps, `.ffpkg`, `.exfat`, or `PSAL`/`PSCONS` entitlement unlockers:
 
 ## Step 4 — Deploy in Debug Mode & Capture Logs
 
-1. Run your jailbreak on PS5 (`14.00–14.42`) until `elfldr` is listening on port `9021`.
+1. Prepare your PS5 (`1.00–14.42`) until `elfldr` is listening on port `9021`.
 2. *(Recommended)* Start a live `klog` capture on your PC before launching payloads or games:
    ```bash
    nc <PS5_IP> 3232 > klog.txt
