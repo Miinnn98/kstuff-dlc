@@ -209,6 +209,7 @@ Licensed under **GPL-3.0** — see [LICENSE](LICENSE).
 Built upon the open-source work of:
 - **sleirsgoevy** — original `kstuff`
 - **EchoStretch** — `kstuff-ng`
+- **Fenix46 (Emanuele Scarlata / ElNino-Devs)** — `kstuff-ng-14.xx` / `ElKerninoStuff`, 14.xx kernel/A53 bring-up, testing & collaboration
 - **mja00** — A53 encrypted FPKG/DLC key hook & license restoration
 - **Pharaoh2k** — `kstuff-ng-p2k` fixes & license repair auditing
 - **AsakuraFuuko** — 12.00–13.60 A53 plaintext support
